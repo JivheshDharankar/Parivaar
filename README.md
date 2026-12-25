@@ -1,0 +1,126 @@
+# 🏠 परिवार · Parivaar — Family Voice Assistant
+
+**Sarvam Year-End Hackathon · Track: Resolution — Call Family More**
+
+Parents and grandparents speak Hindi, Marathi, or Hinglish. Parivaar listens,
+sets medicine / walk / bill reminders, takes voice messages for family with
+translation both ways, nudges you to call when it's been a while — and replies
+by voice, in their language. Built elder-first: one large iridescent voice orb,
+high-contrast trilingual labels (Hindi / Marathi / English), large touch
+targets (≥44px), no login, and no typing required.
+
+> **Day 1 Complete (25 Dec 2026):** Live end-to-end voice loop with **Sarvam
+> Saaras v4** (STT) + **Bulbul v4 Flash** (TTS), full **Family / Reminders /
+> Messages** CRUD backed by SQLAlchemy (SQLite locally, Neon PostgreSQL in
+> production), polished desktop & mobile UI (`Inter` + `Noto Sans Devanagari`,
+> WCAG AA contrast, loading skeletons, friendly error states), and 28/28
+> passing automated tests.
+
+## Architecture
+
+```
+┌─────────────────────────────┐        ┌──────────────────────────────┐
+│  Frontend (Vite / React)    │  REST  │  Backend (FastAPI / Python)  │
+│  React + TypeScript + TW v4 │ ─────► │  /health                     │
+│  MediaRecorder (WebM/Opus)  │ ◄───── │  /api/transcribe  /api/speak │
+│  Home / Reminders /         │        │  /api/family  /api/reminders │
+│  Messages / Family views    │        │  /api/messages               │
+└─────────────────────────────┘        └──────────┬───────────────────┘
+                                                  │
+                              ┌───────────────────┼───────────────────┐
+                              ▼                   ▼                   ▼
+                        Sarvam AI APIs      PostgreSQL (Neon)   SQLite (local)
+```
+
+## How Sarvam models are used
+
+| Model | Role in Parivaar | Status |
+| --- | --- | --- |
+| **Saaras v4** (`saaras:v4`) | Speech-to-text for Hindi / Marathi / Hinglish voice input | ✅ Day 1 (Live) |
+| **Bulbul v4 Flash** (`bulbul:v4-flash`) | Speaks replies back in the elder's language | ✅ Day 1 (Live) |
+| **Sarvam 105B** (`sarvam-105b`) | Intent understanding: reminder vs message vs call nudge | Day 2 |
+| **Mayura** (`mayura:v1`) | Conversational translation of family voice messages | Day 3 |
+
+One Sarvam API key covers all models. The key lives strictly server-side in
+`backend/.env` and is never committed or exposed to the browser.
+
+## Run locally
+
+### With your real Sarvam API key
+
+```bash
+# Backend (Terminal 1)
+cd backend
+python3 -m venv .venv
+.venv/bin/pip install -r requirements.txt
+cp .env.example .env   # add your real SARVAM_API_KEY (never commit .env)
+.venv/bin/python -m uvicorn app.main:app --reload --port 8000
+
+# Frontend (Terminal 2)
+cd frontend
+npm install --legacy-peer-deps
+npm run dev   # http://localhost:5173
+```
+
+### Mock mode (no API key required)
+
+```bash
+cd backend
+SARVAM_MOCK=1 .venv/bin/python -m uvicorn app.main:app --reload --port 8000
+```
+
+Tap the mic orb, speak, stop — mock mode returns a canned Hindi transcript and
+a soft chime WAV reply, proving the full loop without spending API credits.
+
+## API endpoints
+
+| Endpoint | What it does |
+| --- | --- |
+| `GET /health` | Server health, mock mode, API key configured |
+| `POST /api/transcribe` | Audio upload → Saaras v4 transcript (normalizes `;codecs=...` MIME types) |
+| `POST /api/speak` | Text + language → Bulbul v4 Flash audio (base64 WAV) |
+| `GET / POST /api/family` | List / add family members (seeded on first use) |
+| `PATCH /api/family/{id}/talked` | Mark "spoke today" (drives the AI Insight call nudge) |
+| `DELETE /api/family/{id}` | Remove member (messages cascade, reminders preserved) |
+| `GET / POST /api/reminders` | List / create reminders (`title`, `person_id?`, `due_at`) |
+| `PATCH / DELETE /api/reminders/{id}` | Toggle done / delete |
+| `GET /api/messages?person_id=` | List messages, optionally filtered per person |
+| `POST / DELETE /api/messages/{id}` | Send / delete a family message |
+
+Storage: SQLAlchemy — SQLite (`backend/parivaar.db`) locally when
+`DATABASE_URL` is unset/commented out, PostgreSQL on Neon in production.
+
+## Tests & build
+
+```bash
+# Backend (14 tests — hermetic via PARIVAAR_DISABLE_DOTENV=1 in conftest.py)
+cd backend && .venv/bin/pip install -r requirements-dev.txt && .venv/bin/python -m pytest -q
+
+# Frontend (14 tests + production build)
+cd frontend && npm test && npm run build
+```
+
+## Day 1 verification highlights
+- Live **Saaras v4** STT verified with `audio/webm;codecs=opus` (normalized to `audio/webm`) and `audio/wav`.
+- Live **Bulbul v4 Flash** TTS verified returning playable base64 WAV audio.
+- Full **Desktop (1440×900)** and **Android (390×844)** visual review completed: zero horizontal overflow, zero console errors, zero page errors, `Inter` + `Noto Sans Devanagari` loaded.
+
+## Roadmap
+
+- **25 Dec (Day 1)** — Core voice loop (Saaras v4 → Bulbul v4 Flash), Family/Reminders/Messages CRUD, polished trilingual responsive UI ✅
+- **26 Dec (Day 2)** — Sarvam 105B intent parsing → voice creates reminders/messages via the same CRUD endpoints, spoken confirmation
+- **27 Dec (Day 3)** — Family voice messages with Mayura translation; live last-called nudge refinement
+- **28 Dec (Day 4)** — Elder-friendly polish, error handling, deploy live link
+- **29 Dec (Day 5)** — Demo video, final verification, submit
+
+## Scope guardrails
+
+No real phone calls, no WhatsApp integration, no accounts/login, no
+multi-family support, no medicine database. One family, one button, one job:
+help us call family more.
+
+## AI-assistance disclosure
+
+This project is pair-built with AI assistance for architecture, coding, and
+testing, directed and reviewed by **Jivhesh Dharankar**, who tests, commits,
+and submits. Sarvam AI models power the voice features described above.

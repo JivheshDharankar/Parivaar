@@ -1,0 +1,145 @@
+export interface Transcript {
+  transcript: string;
+  language_code: string;
+  mock: boolean;
+}
+
+export interface Speech {
+  audio_base64: string;
+  audio_format: string;
+  mock: boolean;
+}
+
+export class ApiError extends Error {
+  code?: string;
+  constructor(message: string, code?: string) {
+    super(message);
+    this.name = "ApiError";
+    this.code = code;
+  }
+}
+
+async function parseOrThrow<T>(resp: Response): Promise<T> {
+  const data = await resp.json().catch(() => null);
+  if (!resp.ok) {
+    const message =
+      data?.error?.message ??
+      "Something went wrong. Please try again. / कुछ गड़बड़ हुई, फिर कोशिश करें।";
+    throw new ApiError(message, data?.error?.code);
+  }
+  return data as T;
+}
+
+export async function transcribeAudio(blob: Blob): Promise<Transcript> {
+  const form = new FormData();
+  form.append("file", blob, "recording.webm");
+  const resp = await fetch("/api/transcribe", { method: "POST", body: form });
+  return parseOrThrow<Transcript>(resp);
+}
+
+export async function speakText(
+  text: string,
+  languageCode: string,
+): Promise<Speech> {
+  const resp = await fetch("/api/speak", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ text, language_code: languageCode }),
+  });
+  return parseOrThrow<Speech>(resp);
+}
+
+export function playBase64Audio(base64: string, format = "wav"): void {
+  const audio = new Audio(`data:audio/${format};base64,${base64}`);
+  void audio.play();
+}
+
+/* ------------------------- Family / reminders / messages ------------------------- */
+
+export interface FamilyMember {
+  id: number;
+  name: string;
+  relation: string;
+  language: string;
+  last_talked_at: string | null;
+  created_at: string;
+}
+
+export interface Reminder {
+  id: number;
+  title: string;
+  person_id: number | null;
+  due_at: string;
+  done: boolean;
+  created_at: string;
+}
+
+export interface FamilyMessage {
+  id: number;
+  person_id: number;
+  body: string;
+  language: string;
+  direction: "out" | "in";
+  created_at: string;
+}
+
+async function request<T>(url: string, init?: RequestInit): Promise<T> {
+  const resp = await fetch(url, {
+    headers: { "Content-Type": "application/json" },
+    ...init,
+  });
+  return parseOrThrow<T>(resp);
+}
+
+export const fetchFamily = () => request<FamilyMember[]>("/api/family");
+export const createFamilyMember = (body: {
+  name: string;
+  relation: string;
+  language: string;
+}) =>
+  request<FamilyMember>("/api/family", {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
+export const deleteFamilyMember = (id: number) =>
+  request<{ deleted: boolean; id: number }>(`/api/family/${id}`, {
+    method: "DELETE",
+  });
+export const markTalked = (id: number) =>
+  request<FamilyMember>(`/api/family/${id}/talked`, { method: "PATCH" });
+
+export const fetchReminders = () => request<Reminder[]>("/api/reminders");
+export const createReminder = (body: {
+  title: string;
+  person_id: number | null;
+  due_at: string;
+}) =>
+  request<Reminder>("/api/reminders", {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
+export const patchReminder = (id: number, done: boolean) =>
+  request<Reminder>(`/api/reminders/${id}`, {
+    method: "PATCH",
+    body: JSON.stringify({ done }),
+  });
+export const deleteReminder = (id: number) =>
+  request<{ deleted: boolean; id: number }>(`/api/reminders/${id}`, {
+    method: "DELETE",
+  });
+
+export const fetchMessages = () => request<FamilyMessage[]>("/api/messages");
+export const createMessage = (body: {
+  person_id: number;
+  body: string;
+  language: string;
+  direction?: "out" | "in";
+}) =>
+  request<FamilyMessage>("/api/messages", {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
+export const deleteMessage = (id: number) =>
+  request<{ deleted: boolean; id: number }>(`/api/messages/${id}`, {
+    method: "DELETE",
+  });

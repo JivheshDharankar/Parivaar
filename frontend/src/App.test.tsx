@@ -1,0 +1,367 @@
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import App from "./App";
+
+/* ------------------------- fake Parivaar API ------------------------- */
+
+const daysAgo = (n: number) => new Date(Date.now() - n * 86_400_000).toISOString();
+
+function seedState() {
+  return {
+    family: [
+      { id: 1, name: "Mummy", relation: "Mother", language: "hi-IN", last_talked_at: daysAgo(3), created_at: daysAgo(30) },
+      { id: 2, name: "Papa", relation: "Father", language: "mr-IN", last_talked_at: daysAgo(1), created_at: daysAgo(30) },
+      { id: 3, name: "Dadi", relation: "Grandmother", language: "hi-IN", last_talked_at: daysAgo(7), created_at: daysAgo(30) },
+      { id: 4, name: "Jivhesh", relation: "You", language: "en-IN", last_talked_at: daysAgo(0), created_at: daysAgo(30) },
+    ],
+    reminders: [] as Record<string, unknown>[],
+    messages: [] as Record<string, unknown>[],
+    nextId: 100,
+  };
+}
+
+type State = ReturnType<typeof seedState>;
+
+function installApi(state: State = seedState()) {
+  const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+    const method = init?.method ?? "GET";
+    const body = init?.body ? JSON.parse(init.body as string) : {};
+    const respond = (data: unknown, ok = true, status = 200) => ({
+      ok,
+      status,
+      // Deep copy like a real HTTP response, so app state never aliases mock state
+      json: async () => JSON.parse(JSON.stringify(data)),
+    });
+
+    if (url === "/api/family" && method === "GET") return respond(state.family);
+    if (url === "/api/family" && method === "POST") {
+      const member = { id: state.nextId++, last_talked_at: null, created_at: daysAgo(0), ...body };
+      state.family.push(member);
+      return respond(member, true, 201);
+    }
+    const talked = url.match(/^\/api\/family\/(\d+)\/talked$/);
+    if (talked && method === "PATCH") {
+      const member = state.family.find((m) => m.id === Number(talked[1]))!;
+      member.last_talked_at = new Date().toISOString();
+      return respond(member);
+    }
+    const delFamily = url.match(/^\/api\/family\/(\d+)$/);
+    if (delFamily && method === "DELETE") {
+      state.family = state.family.filter((m) => m.id !== Number(delFamily[1]));
+      return respond({ deleted: true, id: Number(delFamily[1]) });
+    }
+    if (url === "/api/reminders" && method === "GET") return respond(state.reminders);
+    if (url === "/api/reminders" && method === "POST") {
+      const reminder = { id: state.nextId++, done: false, created_at: daysAgo(0), ...body };
+      state.reminders.push(reminder);
+      return respond(reminder, true, 201);
+    }
+    const patchReminder = url.match(/^\/api\/reminders\/(\d+)$/);
+    if (patchReminder && method === "PATCH") {
+      const reminder = state.reminders.find((r) => r.id === Number(patchReminder[1]))!;
+      reminder.done = body.done;
+      return respond(reminder);
+    }
+    if (patchReminder && method === "DELETE") {
+      state.reminders = state.reminders.filter((r) => r.id !== Number(patchReminder[1]));
+      return respond({ deleted: true, id: Number(patchReminder[1]) });
+    }
+    if (url === "/api/messages" && method === "GET") return respond(state.messages);
+    if (url === "/api/messages" && method === "POST") {
+      const message = { id: state.nextId++, created_at: daysAgo(0), ...body };
+      state.messages.push(message);
+      return respond(message, true, 201);
+    }
+    const delMessage = url.match(/^\/api\/messages\/(\d+)$/);
+    if (delMessage && method === "DELETE") {
+      state.messages = state.messages.filter((m) => m.id !== Number(delMessage[1]));
+      return respond({ deleted: true, id: Number(delMessage[1]) });
+    }
+    if (url === "/api/speak") {
+      return respond({ audio_base64: "AAAA", audio_format: "wav", mock: true });
+    }
+    return respond({ error: { code: "not_found", message: "not found" } }, false, 404);
+  });
+  vi.stubGlobal("fetch", fetchMock);
+  class FakeAudio {
+    play() {
+      return Promise.resolve();
+    }
+  }
+  vi.stubGlobal("Audio", FakeAudio);
+  return { state, fetchMock };
+}
+
+beforeEach(() => {
+  vi.unstubAllGlobals();
+  installApi();
+});
+
+describe("Parivaar home screen", () => {
+  it("renders in Hindi by default with mic button and no triple labels", async () => {
+    render(<App />);
+    expect(screen.getAllByText(/परिवार/).length).toBeGreaterThan(0);
+    expect(screen.getByRole("button", { name: /बोलने के लिए दबाएँ/ })).toBeInTheDocument();
+    expect(screen.getByText("नमस्ते!")).toBeInTheDocument();
+    expect(screen.queryByText(/Last Call · Last Called/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Tap to speak/)).not.toBeInTheDocument();
+    // Family loads from the API into the sidebar
+    expect(await screen.findAllByText("मम्मी")).not.toHaveLength(0);
+  });
+
+  it("switches all labels to Marathi and English via the segmented control", async () => {
+    render(<App />);
+    await screen.findAllByText("मम्मी");
+    fireEvent.click(screen.getByRole("button", { name: "मराठी" }));
+    expect(screen.getByText("नमस्कार!")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /बोलण्यासाठी दाबा/ })).toBeInTheDocument();
+    expect(screen.queryByText("नमस्ते!")).not.toBeInTheDocument();
+    expect(screen.getAllByText("आई").length).toBeGreaterThan(0);
+
+    fireEvent.click(screen.getByRole("button", { name: "English" }));
+    expect(screen.getByText("Hello!")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Tap to speak/ })).toBeInTheDocument();
+    expect(screen.getByText(/Last spoke 7 days ago/)).toBeInTheDocument();
+  });
+
+  it("insight card targets the member spoken to longest ago and marking talked moves to the next", async () => {
+    render(<App />);
+    // Dadi (7 days) is older than Mummy (3 days)
+    expect(await screen.findByText("दादी से ७ दिन से बात नहीं हुई")).toBeInTheDocument();
+    expect(screen.getByText("आज का सुझाव")).toBeInTheDocument();
+    expect(screen.getByText(/आखिरी कॉल/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /आज कॉल करें/ }));
+    // After marking Dadi talked, Mummy (3 days) becomes the insight
+    expect(await screen.findByText("मम्मी से ३ दिन से बात नहीं हुई")).toBeInTheDocument();
+  });
+
+  it("shows designed empty states for reminders and messages on home", async () => {
+    render(<App />);
+    expect(await screen.findByText("अभी कोई रिमाइंडर नहीं है")).toBeInTheDocument();
+    expect(screen.getByText("अभी कोई संदेश नहीं है")).toBeInTheDocument();
+  });
+
+  it("shows a graceful error when microphone is denied", async () => {
+    vi.stubGlobal("navigator", {
+      mediaDevices: {
+        getUserMedia: vi.fn().mockRejectedValue(new Error("denied")),
+      },
+    });
+    render(<App />);
+    fireEvent.click(screen.getByRole("button", { name: /बोलने के लिए दबाएँ/ }));
+    await waitFor(() =>
+      expect(screen.getByRole("alert")).toHaveTextContent(/माइक नहीं मिला/),
+    );
+    expect(screen.getByRole("button", { name: /फिर कोशिश करें/ })).toBeInTheDocument();
+  });
+
+  it("shows the family circle and localized feature strip", async () => {
+    render(<App />);
+    for (const name of ["मम्मी", "पापा", "दादी", "जिव्हेश"]) {
+      expect((await screen.findAllByText(name)).length).toBeGreaterThan(0);
+    }
+    expect(screen.getByText("बोलकर रिमाइंडर")).toBeInTheDocument();
+    expect(screen.getByText("अपनी भाषा में जवाब")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "English" }));
+    expect(screen.getByText("Reminders by voice")).toBeInTheDocument();
+    expect(screen.getByText("Replies in your language")).toBeInTheDocument();
+    expect(screen.queryByText("बोलकर रिमाइंडर")).not.toBeInTheDocument();
+  });
+
+  it("shows a friendly localized setup state instead of raw dev error when API key is missing", async () => {
+    const { fetchMock } = installApi();
+    const original = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (url === "/api/transcribe") {
+        return {
+          ok: false,
+          status: 503,
+          json: async () => ({
+            error: {
+              code: "missing_api_key",
+              message:
+                "SARVAM_API_KEY is not set on the server. Add it to backend/.env, or set SARVAM_MOCK=1 to demo without a key.",
+            },
+          }),
+        };
+      }
+      return original(url, init);
+    });
+    const track = { stop: vi.fn() };
+    vi.stubGlobal("navigator", {
+      mediaDevices: {
+        getUserMedia: vi.fn().mockResolvedValue({ getTracks: () => [track] }),
+      },
+    });
+    class FakeRecorder {
+      mimeType = "audio/webm";
+      ondataavailable: ((e: { data: Blob }) => void) | null = null;
+      onstop: (() => void) | null = null;
+      start() {}
+      stop() {
+        this.onstop?.();
+      }
+    }
+    vi.stubGlobal("MediaRecorder", FakeRecorder);
+    render(<App />);
+    fireEvent.click(screen.getByRole("button", { name: /बोलने के लिए दबाएँ/ }));
+    await waitFor(() =>
+      expect(screen.getAllByRole("button", { name: /सुन रहे हैं/ }).length).toBeGreaterThan(0),
+    );
+    fireEvent.click(screen.getAllByRole("button", { name: /सुन रहे हैं/ })[0]);
+    await waitFor(() => expect(screen.getByRole("alert")).toBeInTheDocument());
+    const alert = screen.getByRole("alert");
+    expect(alert).toHaveTextContent(/अभी सेटअप बाकी है/);
+    expect(alert.textContent).not.toMatch(/SARVAM_API_KEY/);
+    expect(alert.textContent).not.toMatch(/backend\/\.env/);
+    expect(screen.getByRole("button", { name: /फिर कोशिश करें/ })).toBeInTheDocument();
+  });
+
+  it("shows sidebar nav, family person cards, and mobile bottom nav", async () => {
+    render(<App />);
+    expect(screen.getAllByRole("button", { name: /घर/ }).length).toBeGreaterThanOrEqual(2);
+    expect(screen.getAllByRole("button", { name: /रिमाइंडर/ }).length).toBeGreaterThanOrEqual(2);
+    expect((await screen.findAllByText(/माँ · ३ दिन पहले/)).length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/पिता · कल/).length).toBeGreaterThan(0);
+    expect(screen.getByRole("button", { name: /जल्दी बोलें/ })).toBeInTheDocument();
+  });
+
+  it("suggestion chip fills the composer and sending speaks the text", async () => {
+    const { fetchMock } = installApi();
+    render(<App />);
+    fireEvent.click(
+      screen.getByRole("button", { name: /मम्मी को कल सुबह ९ बजे दवाई याद दिलाना/ }),
+    );
+    const input = screen.getByLabelText(/बोलिए या लिखिए/) as HTMLInputElement;
+    expect(input.value).toContain("मम्मी को कल सुबह");
+    fireEvent.click(screen.getByRole("button", { name: /भेजें/ }));
+    await waitFor(() =>
+      expect(fetchMock.mock.calls.some(([url]) => url === "/api/speak")).toBe(true),
+    );
+    const speakCall = fetchMock.mock.calls.find(([url]) => url === "/api/speak")!;
+    expect(JSON.parse((speakCall[1] as RequestInit).body as string).language_code).toBe("hi-IN");
+    await waitFor(() => expect(screen.getByText("आपने कहा")).toBeInTheDocument());
+    expect(screen.getByText(/डेमो मोड/)).toBeInTheDocument();
+  });
+});
+
+describe("Parivaar views and CRUD", () => {
+  it("nav switches to Reminders view; add, toggle done, and delete a reminder", async () => {
+    render(<App />);
+    await screen.findAllByText("मम्मी");
+    fireEvent.click(screen.getAllByRole("button", { name: /रिमाइंडर/ })[0]);
+    expect(await screen.findByText("नया रिमाइंडर जोड़ें")).toBeInTheDocument();
+    expect(screen.queryByText("नमस्ते!")).not.toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText(/रिमाइंडर क्या है/), {
+      target: { value: "दवाई लेना" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /^जोड़ें$/ }));
+    expect(await screen.findByText("दवाई लेना")).toBeInTheDocument();
+
+    const checkbox = screen.getByRole("checkbox", { name: /दवाई लेना/ });
+    expect(checkbox).toHaveAttribute("aria-checked", "false");
+    fireEvent.click(checkbox);
+    await waitFor(() =>
+      expect(screen.getByRole("checkbox", { name: /दवाई लेना/ })).toHaveAttribute(
+        "aria-checked",
+        "true",
+      ),
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /हटाएँ: दवाई लेना/ }));
+    await waitFor(() => expect(screen.queryByText("दवाई लेना")).not.toBeInTheDocument());
+    expect(screen.getByText("अभी कोई रिमाइंडर नहीं है")).toBeInTheDocument();
+  });
+
+  it("home reminders card shows real upcoming reminders", async () => {
+    const state = seedState();
+    state.reminders.push({
+      id: 50,
+      title: "शाम की सैर",
+      person_id: 3,
+      due_at: new Date(Date.now() + 86_400_000).toISOString(),
+      done: false,
+      created_at: daysAgo(0),
+    });
+    installApi(state);
+    render(<App />);
+    expect(await screen.findByText("शाम की सैर")).toBeInTheDocument();
+    expect(screen.queryByText("अभी कोई रिमाइंडर नहीं है")).not.toBeInTheDocument();
+  });
+
+  it("Messages view: pick a person, send a message (spoken back), delete it", async () => {
+    const { fetchMock } = installApi();
+    render(<App />);
+    await screen.findAllByText("मम्मी");
+    fireEvent.click(screen.getAllByRole("button", { name: /संदेश/ })[0]);
+    expect(await screen.findByText("किससे बात करनी है?")).toBeInTheDocument();
+
+    // Default selected person is Mummy; switch to Papa via the person chip
+    const papaChip = screen
+      .getAllByRole("button", { name: /पापा/ })
+      .find((b) => b.hasAttribute("aria-pressed"))!;
+    fireEvent.click(papaChip);
+    const input = screen.getByLabelText(/संदेश लिखिए/) as HTMLInputElement;
+    fireEvent.change(input, { target: { value: "मी रविवारी येईन" } });
+    fireEvent.click(screen.getByRole("button", { name: /भेजें/ }));
+
+    expect(await screen.findByText("मी रविवारी येईन")).toBeInTheDocument();
+    // Spoken in Papa's language (mr-IN)
+    await waitFor(() => {
+      const speak = fetchMock.mock.calls.find(([url]) => url === "/api/speak");
+      expect(speak).toBeTruthy();
+      expect(JSON.parse((speak![1] as RequestInit).body as string).language_code).toBe("mr-IN");
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /हटाएँ: मी रविवारी येईन/ }));
+    await waitFor(() =>
+      expect(screen.queryByText("मी रविवारी येईन")).not.toBeInTheDocument(),
+    );
+  });
+
+  it("Family view: add a member, mark spoke today, remove with confirm", async () => {
+    render(<App />);
+    await screen.findAllByText("मम्मी");
+    fireEvent.click(screen.getAllByRole("button", { name: /परिवार/ })[0]);
+    expect(await screen.findByText("परिवार में जोड़ें")).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText(/^नाम$/), { target: { value: "Kaka" } });
+    fireEvent.change(screen.getByLabelText(/^रिश्ता$/), { target: { value: "चाचा" } });
+    fireEvent.click(screen.getByRole("button", { name: /^जोड़ें$/ }));
+    expect((await screen.findAllByText("Kaka")).length).toBeGreaterThan(0);
+
+    // Mark Mummy as spoke today from her card
+    const mummyCard = screen
+      .getAllByText("मम्मी")
+      .map((el) => el.closest("li"))
+      .find((li) => li && within(li).queryByRole("button", { name: /आज बात हुई/ }))!;
+    const spokeBtn = within(mummyCard).getByRole("button", { name: /आज बात हुई/ });
+    expect(spokeBtn).not.toBeDisabled();
+    fireEvent.click(spokeBtn);
+    await waitFor(() =>
+      expect(within(mummyCard).getByRole("button", { name: /आज बात हुई/ })).toBeDisabled(),
+    );
+
+    // Remove Kaka with the two-step confirm
+    fireEvent.click(screen.getByRole("button", { name: /हटाएँ: Kaka/ }));
+    expect(await screen.findByText("पक्का हटाएँ?")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /^हटाएँ$/ }));
+    await waitFor(() => expect(screen.queryAllByText("Kaka")).toHaveLength(0));
+  });
+
+  it("sidebar family card opens that person's message thread", async () => {
+    render(<App />);
+    await screen.findAllByText("पापा");
+    const papaCard = screen
+      .getAllByRole("button", { name: /पापा/ })
+      .find((b) => b.textContent?.includes("पिता"))!;
+    fireEvent.click(papaCard);
+    expect(await screen.findByText("किससे बात करनी है?")).toBeInTheDocument();
+    const activeChip = screen
+      .getAllByRole("button", { name: /पापा/ })
+      .find((b) => b.hasAttribute("aria-pressed"))!;
+    expect(activeChip).toHaveAttribute("aria-pressed", "true");
+  });
+});
