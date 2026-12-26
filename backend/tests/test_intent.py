@@ -391,3 +391,7 @@ def test_system_prompt_includes_explicit_dates_and_no_echo_rule():
     assert "2026-12-27" in prompt
     assert "2026-12-28" in prompt
     assert "NEVER echo or repeat" in prompt
+    assert "MALE" in prompt
+    assert "NEVER feminine" in prompt
+    assert "कर दूँगी" in prompt
+    assert "देते" in prompt
