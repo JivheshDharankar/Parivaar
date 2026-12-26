@@ -11,6 +11,7 @@ import {
   fetchMessages,
   fetchReminders,
   markTalked,
+  parseIntent,
   patchReminder,
   playBase64Audio,
   speakText,
@@ -57,6 +58,9 @@ const STRINGS = {
     replyLabel: "परिवार",
     replyText: "ठीक है, मैंने सुन लिया।",
     listenReply: "जवाब सुनें",
+    reminderSavedBadge: "रिमाइंडर जुड़ गया",
+    messageSavedBadge: "संदेश जुड़ गया",
+    clarifyBadge: "थोड़ी और जानकारी चाहिए",
     mockBadge: "डेमो मोड — लाइव आवाज़ के लिए Sarvam API key जोड़ें",
     micError: "माइक नहीं मिला। कृपया माइक की अनुमति दें और फिर कोशिश करें।",
     errorTitle: "कुछ गड़बड़ हो गई",
@@ -85,7 +89,7 @@ const STRINGS = {
       { title: "परिवार के संदेश", sub: "आपकी आवाज़, उनके पास — उनकी भाषा में।" },
       { title: "अपनी भाषा में जवाब", sub: "हिन्दी, मराठी या अंग्रेज़ी — जैसे आप बोलते हैं।" },
     ],
-    footer: "Sarvam AI द्वारा संचालित · Saaras · Bulbul · Call Family More",
+    footer: "Sarvam AI द्वारा संचालित · Saaras · Sarvam 105B · Bulbul · Call Family More",
     loading: "लोड हो रहा है…",
     loadError: "जानकारी नहीं मिल पाई। सर्वर चालू है या नहीं, देखकर फिर कोशिश करें।",
     addReminder: "नया रिमाइंडर जोड़ें",
@@ -139,6 +143,9 @@ const STRINGS = {
     replyLabel: "परिवार",
     replyText: "ठीक आहे, मी ऐकलं.",
     listenReply: "उत्तर ऐका",
+    reminderSavedBadge: "रिमाइंडर जोडलं",
+    messageSavedBadge: "संदेश जोडला",
+    clarifyBadge: "थोडी अधिक माहिती हवी आहे",
     mockBadge: "डेमो मोड — लाइव्ह आवाजासाठी Sarvam API key जोडा",
     micError: "माइक मिळाला नाही. कृपया माइकची परवानगी द्या आणि पुन्हा प्रयत्न करा.",
     errorTitle: "काहीतरी चुकलं",
@@ -167,7 +174,7 @@ const STRINGS = {
       { title: "कुटुंबाचे संदेश", sub: "तुमचा आवाज, त्यांच्यापर्यंत — त्यांच्या भाषेत." },
       { title: "स्वतःच्या भाषेत उत्तर", sub: "हिंदी, मराठी किंवा इंग्रजी — जसं तुम्ही बोलता." },
     ],
-    footer: "Sarvam AI द्वारे संचालित · Saaras · Bulbul · Call Family More",
+    footer: "Sarvam AI द्वारे संचालित · Saaras · Sarvam 105B · Bulbul · Call Family More",
     loading: "लोड होत आहे…",
     loadError: "माहिती मिळाली नाही. सर्व्हर सुरू आहे का पहा आणि पुन्हा प्रयत्न करा.",
     addReminder: "नवीन रिमाइंडर जोडा",
@@ -221,6 +228,9 @@ const STRINGS = {
     replyLabel: "Parivaar",
     replyText: "Okay, I heard you.",
     listenReply: "Listen to reply",
+    reminderSavedBadge: "Reminder added",
+    messageSavedBadge: "Message saved",
+    clarifyBadge: "Need a bit more info",
     mockBadge: "Demo mode — add a Sarvam API key for live voice",
     micError: "Microphone not available. Please allow microphone access and try again.",
     errorTitle: "Something went wrong",
@@ -249,7 +259,7 @@ const STRINGS = {
       { title: "Family messages", sub: "Your voice, delivered to them — in their language." },
       { title: "Replies in your language", sub: "Hindi, Marathi or English — just like you speak." },
     ],
-    footer: "Powered by Sarvam AI · Saaras · Bulbul · Call Family More",
+    footer: "Powered by Sarvam AI · Saaras · Sarvam 105B · Bulbul · Call Family More",
     loading: "Loading…",
     loadError: "Couldn't load your family info. Check the server is running and try again.",
     addReminder: "Add a reminder",
@@ -577,6 +587,12 @@ export default function App() {
   const [view, setView] = useState<SectionId>("home");
   const [phase, setPhase] = useState<Phase>("idle");
   const [transcript, setTranscript] = useState("");
+  const [replyText, setReplyText] = useState("");
+  const [intentCreated, setIntentCreated] = useState<{
+    type: "reminder" | "message";
+    id: number;
+  } | null>(null);
+  const [intentClarify, setIntentClarify] = useState(false);
   const [language, setLanguage] = useState("hi-IN");
   const [error, setError] = useState<AppError | null>(null);
   const [mock, setMock] = useState(false);
@@ -698,16 +714,55 @@ export default function App() {
 
   /* ------------------------------ voice flow ------------------------------ */
 
+  async function processUtterance(
+    text: string,
+    langCode: string,
+    sttMock: boolean,
+  ) {
+    setTranscript(text);
+    setLanguage(langCode);
+    setReplyText("");
+    setIntentCreated(null);
+    setIntentClarify(false);
+    setPhase("thinking");
+
+    const intentRes = await parseIntent(text, langCode);
+    setReplyText(intentRes.reply_text);
+    setIntentCreated(intentRes.created);
+    setIntentClarify(intentRes.needs_clarification);
+    setMock(sttMock || intentRes.mock);
+
+    if (intentRes.created?.type === "reminder") {
+      try {
+        const latest = await fetchReminders();
+        setReminders(latest);
+      } catch {
+        // Keep existing list if background refresh fails
+      }
+    } else if (intentRes.created?.type === "message") {
+      try {
+        const latest = await fetchMessages();
+        setMessages(latest);
+      } catch {
+        // Keep existing list if background refresh fails
+      }
+    }
+
+    setPhase("done");
+    const speech = await speakText(intentRes.reply_text, langCode);
+    setMock(sttMock || intentRes.mock || speech.mock);
+    playBase64Audio(speech.audio_base64, speech.audio_format);
+  }
+
   async function handleRecording(blob: Blob) {
     setPhase("thinking");
     try {
       const result = await transcribeAudio(blob);
-      setTranscript(result.transcript);
-      setLanguage(result.language_code);
-      setMock(result.mock);
-      setPhase("done");
-      const speech = await speakText(result.transcript, result.language_code);
-      playBase64Audio(speech.audio_base64, speech.audio_format);
+      await processUtterance(
+        result.transcript,
+        result.language_code,
+        result.mock,
+      );
     } catch (err) {
       setError(toAppError(err));
       setPhase("error");
@@ -746,24 +801,21 @@ export default function App() {
     const text = composer.trim();
     if (!text || busy) return;
     setError(null);
-    setTranscript(text);
-    setLanguage(LANG_CODE[uiLang]);
-    setPhase("thinking");
+    setComposer("");
     try {
-      const speech = await speakText(text, LANG_CODE[uiLang]);
-      setMock(speech.mock);
-      setPhase("done");
-      setComposer("");
-      playBase64Audio(speech.audio_base64, speech.audio_format);
+      await processUtterance(text, LANG_CODE[uiLang], false);
     } catch (err) {
+      setComposer(text);
       setError(toAppError(err));
       setPhase("error");
     }
   }
 
   async function replay() {
+    const spoken = replyText || transcript;
+    if (!spoken) return;
     try {
-      const speech = await speakText(transcript, language);
+      const speech = await speakText(spoken, language);
       playBase64Audio(speech.audio_base64, speech.audio_format);
     } catch (err) {
       setError(toAppError(err));
@@ -982,6 +1034,9 @@ export default function App() {
                 sendComposer={sendComposer}
                 fillComposer={fillComposer}
                 transcript={transcript}
+                replyText={replyText}
+                intentCreated={intentCreated}
+                intentClarify={intentClarify}
                 mock={mock}
                 replay={replay}
                 error={error}
@@ -1302,6 +1357,9 @@ interface HomeProps {
   sendComposer: () => Promise<void>;
   fillComposer: (text: string) => void;
   transcript: string;
+  replyText: string;
+  intentCreated: { type: "reminder" | "message"; id: number } | null;
+  intentClarify: boolean;
   mock: boolean;
   replay: () => Promise<void>;
   error: AppError | null;
@@ -1479,15 +1537,46 @@ function HomeView(p: HomeProps) {
             <LogoMark className="h-10 w-10 shrink-0" />
             <div className="glass-strong max-w-[88%] rounded-3xl rounded-bl-lg px-5 py-4">
               <p className={`text-amber-glow ${eyebrowCls(uiLang)}`}>{t.replyLabel}</p>
-              <p className="mt-1 text-xl leading-snug text-white">{t.replyText}</p>
-              <button
-                type="button"
-                onClick={() => void p.replay()}
-                className="mt-3 inline-flex min-h-12 items-center gap-2 rounded-full bg-white px-5 text-lg font-bold text-night transition hover:bg-amber-glow active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-glow"
-              >
-                <PlayIcon />
-                {t.listenReply}
-              </button>
+              {p.busy && !p.replyText ? (
+                <div role="status" aria-label={t.thinking} className="mt-2 flex items-center gap-2 text-lg text-ink-soft">
+                  <SpinnerIcon className="h-5 w-5 text-amber-glow" />
+                  <span>{t.thinking}</span>
+                </div>
+              ) : (
+                <>
+                  {p.intentCreated && (
+                    <p
+                      className={`mt-2 inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-sm font-bold ${
+                        p.intentCreated.type === "reminder"
+                          ? "bg-amber-glow/15 text-amber-glow"
+                          : "bg-pine/20 text-pine"
+                      }`}
+                    >
+                      <CheckIcon className="h-4 w-4" />
+                      {p.intentCreated.type === "reminder"
+                        ? t.reminderSavedBadge
+                        : t.messageSavedBadge}
+                    </p>
+                  )}
+                  {!p.intentCreated && p.intentClarify && (
+                    <p className="mt-2 inline-flex items-center gap-1.5 rounded-full bg-white/10 px-3 py-1 text-sm font-semibold text-ink-soft">
+                      <SparkIcon className="h-4 w-4 text-amber-glow" />
+                      {t.clarifyBadge}
+                    </p>
+                  )}
+                  <p className="mt-1.5 text-xl leading-snug text-white">
+                    {p.replyText || t.replyText}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => void p.replay()}
+                    className="mt-3 inline-flex min-h-12 items-center gap-2 rounded-full bg-white px-5 text-lg font-bold text-night transition hover:bg-amber-glow active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-glow"
+                  >
+                    <PlayIcon />
+                    {t.listenReply}
+                  </button>
+                </>
+              )}
             </div>
           </div>
           {p.mock && (

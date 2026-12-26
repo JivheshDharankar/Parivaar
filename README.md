@@ -38,7 +38,7 @@ targets (≥44px), no login, and no typing required.
 | --- | --- | --- |
 | **Saaras v4** (`saaras:v4`) | Speech-to-text for Hindi / Marathi / Hinglish voice input | ✅ Day 1 (Live) |
 | **Bulbul v4 Flash** (`bulbul:v4-flash`) | Speaks replies back in the elder's language | ✅ Day 1 (Live) |
-| **Sarvam 105B** (`sarvam-105b`) | Intent understanding: reminder vs message vs call nudge | Day 2 |
+| **Sarvam 105B** (`sarvam-105b`) | Intent understanding via Structured Outputs (`POST /v2/chat/completions`, strict JSON schema) | ✅ Day 2 (Live + Mock) |
 | **Mayura** (`mayura:v1`) | Conversational translation of family voice messages | Day 3 |
 
 One Sarvam API key covers all models. The key lives strictly server-side in
@@ -78,6 +78,7 @@ a soft chime WAV reply, proving the full loop without spending API credits.
 | --- | --- |
 | `GET /health` | Server health, mock mode, API key configured |
 | `POST /api/transcribe` | Audio upload → Saaras v4 transcript (normalizes `;codecs=...` MIME types) |
+| `POST /api/intent` | Transcript + language → Sarvam 105B structured intent → creates reminder/message or answers `ask_last_called` from DB |
 | `POST /api/speak` | Text + language → Bulbul v4 Flash audio (base64 WAV) |
 | `GET / POST /api/family` | List / add family members (seeded on first use) |
 | `PATCH /api/family/{id}/talked` | Mark "spoke today" (drives the AI Insight call nudge) |
@@ -93,10 +94,10 @@ Storage: SQLAlchemy — SQLite (`backend/parivaar.db`) locally when
 ## Tests & build
 
 ```bash
-# Backend (14 tests — hermetic via PARIVAAR_DISABLE_DOTENV=1 in conftest.py)
+# Backend (29 tests — hermetic via PARIVAAR_DISABLE_DOTENV=1 in conftest.py)
 cd backend && .venv/bin/pip install -r requirements-dev.txt && .venv/bin/python -m pytest -q
 
-# Frontend (14 tests + production build)
+# Frontend (17 tests + production build)
 cd frontend && npm test && npm run build
 ```
 
@@ -105,10 +106,18 @@ cd frontend && npm test && npm run build
 - Live **Bulbul v4 Flash** TTS verified returning playable base64 WAV audio.
 - Full **Desktop (1440×900)** and **Android (390×844)** visual review completed: zero horizontal overflow, zero console errors, zero page errors, `Inter` + `Noto Sans Devanagari` loaded.
 
+## Day 2 demo sentences (voice or typed)
+
+1. `"Mummy ko kal subah 9 baje dawai yaad dilana"` → creates reminder tomorrow `09:00+05:30`, Hindi confirmation spoken back
+2. `"उद्या सकाळी ९ वाजता आईला औषधाची आठवण कर"` → creates reminder tomorrow `09:00+05:30`, Marathi confirmation spoken back
+3. `"Papa ko bolo main kal aa raha hoon"` → creates message for Papa in DB
+4. `"Mummy se last kab baat hui thi?"` → answers from real DB `last_talked_at` data (never invented)
+5. `"Kal dawai yaad dilana"` → asks clarifying time question, creates nothing
+
 ## Roadmap
 
 - **25 Dec (Day 1)** — Core voice loop (Saaras v4 → Bulbul v4 Flash), Family/Reminders/Messages CRUD, polished trilingual responsive UI ✅
-- **26 Dec (Day 2)** — Sarvam 105B intent parsing → voice creates reminders/messages via the same CRUD endpoints, spoken confirmation
+- **26 Dec (Day 2)** — Sarvam 105B intent parsing with Structured Outputs → real reminders/messages/last-called answers + spoken confirmation ✅
 - **27 Dec (Day 3)** — Family voice messages with Mayura translation; live last-called nudge refinement
 - **28 Dec (Day 4)** — Elder-friendly polish, error handling, deploy live link
 - **29 Dec (Day 5)** — Demo video, final verification, submit

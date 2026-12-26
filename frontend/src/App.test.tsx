@@ -77,6 +77,19 @@ function installApi(state: State = seedState()) {
       state.messages = state.messages.filter((m) => m.id !== Number(delMessage[1]));
       return respond({ deleted: true, id: Number(delMessage[1]) });
     }
+    if (url === "/api/intent" && method === "POST") {
+      return respond({
+        intent: "general_question",
+        person_name: null,
+        task: null,
+        remind_at_iso: null,
+        message_text: null,
+        reply_text: "जी, मैंने सुन लिया।",
+        needs_clarification: false,
+        created: null,
+        mock: true,
+      });
+    }
     if (url === "/api/speak") {
       return respond({ audio_base64: "AAAA", audio_format: "wav", mock: true });
     }
@@ -363,5 +376,122 @@ describe("Parivaar views and CRUD", () => {
       .getAllByRole("button", { name: /पापा/ })
       .find((b) => b.hasAttribute("aria-pressed"))!;
     expect(activeChip).toHaveAttribute("aria-pressed", "true");
+  });
+});
+
+describe("Parivaar Day 2 — 105B intent flow", () => {
+  it("transcript triggers intent, shows reply, and displays newly created reminder", async () => {
+    const { state, fetchMock } = installApi();
+    const original = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (url === "/api/intent") {
+        const reminder = {
+          id: 901,
+          title: "दवाई याद दिलाना",
+          person_id: 1,
+          due_at: new Date(Date.now() + 86_400_000).toISOString(),
+          done: false,
+          created_at: daysAgo(0),
+        };
+        state.reminders.push(reminder);
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            intent: "create_reminder",
+            person_name: "Mummy",
+            task: "दवाई याद दिलाना",
+            remind_at_iso: reminder.due_at,
+            message_text: null,
+            reply_text: "जी, Mummy के लिए कल सुबह 9 बजे का रिमाइंडर लगा दिया है।",
+            needs_clarification: false,
+            created: { type: "reminder", id: 901 },
+            mock: true,
+          }),
+        };
+      }
+      return original(url, init);
+    });
+
+    render(<App />);
+    const input = await screen.findByLabelText(/बोलिए या लिखिए/);
+    fireEvent.change(input, { target: { value: "Mummy ko kal subah 9 baje dawai yaad dilana" } });
+    fireEvent.click(screen.getByRole("button", { name: /भेजें/ }));
+
+    expect(
+      await screen.findByText("जी, Mummy के लिए कल सुबह 9 बजे का रिमाइंडर लगा दिया है।"),
+    ).toBeInTheDocument();
+    expect(screen.getByText("रिमाइंडर जुड़ गया")).toBeInTheDocument();
+    expect(await screen.findByText("दवाई याद दिलाना")).toBeInTheDocument();
+
+    const speakCall = fetchMock.mock.calls.find(([url]) => url === "/api/speak")!;
+    expect(JSON.parse((speakCall[1] as RequestInit).body as string).text).toContain(
+      "रिमाइंडर लगा दिया है",
+    );
+  });
+
+  it("shows clarification question and creates nothing", async () => {
+    const { fetchMock } = installApi();
+    const original = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (url === "/api/intent") {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            intent: "create_reminder",
+            person_name: null,
+            task: "दवाई याद दिलाना",
+            remind_at_iso: null,
+            message_text: null,
+            reply_text: "जी, किस समय याद दिलाना है? जैसे कल सुबह ९ बजे।",
+            needs_clarification: true,
+            created: null,
+            mock: true,
+          }),
+        };
+      }
+      return original(url, init);
+    });
+
+    render(<App />);
+    const input = await screen.findByLabelText(/बोलिए या लिखिए/);
+    fireEvent.change(input, { target: { value: "Kal dawai yaad dilana" } });
+    fireEvent.click(screen.getByRole("button", { name: /भेजें/ }));
+
+    expect(
+      await screen.findByText("जी, किस समय याद दिलाना है? जैसे कल सुबह ९ बजे।"),
+    ).toBeInTheDocument();
+    expect(screen.getByText("थोड़ी और जानकारी चाहिए")).toBeInTheDocument();
+    expect(screen.queryByText("रिमाइंडर जुड़ गया")).not.toBeInTheDocument();
+    expect(screen.getByText("अभी कोई रिमाइंडर नहीं है")).toBeInTheDocument();
+  });
+
+  it("shows honest error state with retry when /api/intent fails", async () => {
+    const { fetchMock } = installApi();
+    const original = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (url === "/api/intent") {
+        return {
+          ok: false,
+          status: 502,
+          json: async () => ({
+            error: {
+              code: "intent_failed",
+              message: "Sarvam 105B intent failed (502).",
+            },
+          }),
+        };
+      }
+      return original(url, init);
+    });
+
+    render(<App />);
+    const input = await screen.findByLabelText(/बोलिए या लिखिए/);
+    fireEvent.change(input, { target: { value: "Mummy ko dawai yaad dilana" } });
+    fireEvent.click(screen.getByRole("button", { name: /भेजें/ }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(/कुछ गड़बड़ हो गई/);
+    expect(screen.getByRole("button", { name: /फिर कोशिश करें/ })).toBeInTheDocument();
   });
 });

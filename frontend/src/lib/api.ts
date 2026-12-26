@@ -10,6 +10,25 @@ export interface Speech {
   mock: boolean;
 }
 
+export type IntentKind =
+  | "create_reminder"
+  | "send_message"
+  | "ask_last_called"
+  | "general_question"
+  | "unclear";
+
+export interface IntentResponse {
+  intent: IntentKind;
+  person_name: string | null;
+  task: string | null;
+  remind_at_iso: string | null;
+  message_text: string | null;
+  reply_text: string;
+  needs_clarification: boolean;
+  created: { type: "reminder" | "message"; id: number } | null;
+  mock: boolean;
+}
+
 export class ApiError extends Error {
   code?: string;
   constructor(message: string, code?: string) {
@@ -47,6 +66,18 @@ export async function speakText(
     body: JSON.stringify({ text, language_code: languageCode }),
   });
   return parseOrThrow<Speech>(resp);
+}
+
+export async function parseIntent(
+  text: string,
+  language: string,
+): Promise<IntentResponse> {
+  const resp = await fetch("/api/intent", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ text, language }),
+  });
+  return parseOrThrow<IntentResponse>(resp);
 }
 
 export function playBase64Audio(base64: string, format = "wav"): void {
