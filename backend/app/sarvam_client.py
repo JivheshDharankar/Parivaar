@@ -40,6 +40,10 @@ API_BASE = "https://api.sarvam.ai"
 STT_MODEL = "saaras:v4"
 TTS_MODEL = "bulbul:v4-flash"
 INTENT_MODEL = "sarvam-105b"
+TRANSLATE_MODEL = "mayura:v1"
+TRANSLATE_MODE = "modern-colloquial"
+SUPPORTED_TRANSLATE_LANGS = ("hi-IN", "mr-IN", "en-IN")
+MAX_TRANSLATE_CHARS = 1000
 # Default persona voice for bulbul:v4-flash per docs; always pass explicitly.
 TTS_SPEAKER = "shubh_enhi_ads"
 IST = ZoneInfo("Asia/Kolkata")
@@ -132,8 +136,13 @@ def build_intent_system_prompt(now: datetime, family_names: list[str]) -> str:
         "Classify the user's utterance into exactly one intent:\n"
         "- create_reminder: set a reminder for a task and optional person.\n"
         "- send_message: send a message to a family member.\n"
-        "- ask_last_called: ask when the user last spoke to or called someone.\n"
-        "- general_question: general family/app question.\n"
+        "- ask_last_called: ANY question about who to call today OR when the user last spoke to/called someone "
+        "(ALWAYS ask_last_called, NEVER general_question). Examples: "
+        "'आज कोणाला कॉल करायचा आहे?' (Marathi, person_name=null), "
+        "'Aaj kise call karna hai?' (Hindi, person_name=null), "
+        "'Who should I call today?' (English, person_name=null), "
+        "'Mummy se last kab baat hui?' (Hindi, person_name='Mummy').\n"
+        "- general_question: general family/app question (NEVER who-to-call or last-talked questions).\n"
         "- unclear: ambiguous or unrelated utterance.\n\n"
         "Strict rules:\n"
         "1. person_name MUST match an existing family member name from the list above, or be null. NEVER invent a person.\n"
@@ -142,21 +151,30 @@ def build_intent_system_prompt(now: datetime, family_names: list[str]) -> str:
         f"'कल सुबह 9 बजे' / 'kal subah 9 baje' / 'उद्या सकाळी ९ वाजता' = {tomorrow_str}T09:00:00+05:30, "
         f"'aaj shaam' = {today_str}T18:00:00+05:30, 'parso' / 'परसों' = {day_after_str}.\n"
         "3. Set needs_clarification=true if time is missing/ambiguous for create_reminder "
-        "(e.g. 'kal dawai yaad dilana' with no time), or if person is missing/unknown for send_message or ask_last_called. "
+        "(e.g. 'kal dawai yaad dilana' with no time), or if person is missing/unknown for send_message. "
+        "For ask_last_called, leave needs_clarification=false even when person_name is null (the server picks the family member spoken to longest ago). "
         "When needs_clarification=true, reply_text MUST ask a short, warm clarifying question.\n"
-        "4. Write reply_text as a short, warm confirmation or question in the SAME language and script style the user spoke "
-        "(Hindi in Devanagari, Marathi in Devanagari, Hinglish stays Hinglish, English stays English). "
+        "4. REPLY LANGUAGE RULE (NO EXCEPTIONS): reply_text MUST match the input language — "
+        "English input -> English reply (NEVER Hindi/Marathi), "
+        "Marathi input -> Marathi (Devanagari) reply, "
+        "Hindi or Hinglish input -> Hindi (Devanagari) reply (or matching Hinglish if user used Roman Hindi). "
         "Voice/gender consistency (applies to ALL reply_text: reminder, message, clarification, last-called, general): "
         "Parivaar's voice is MALE — use masculine or gender-neutral phrasing, NEVER feminine self-reference. "
-        "Hindi: prefer neutral 'ठीक है, रिमाइंडर सेट कर दिया है।' or masculine 'कर दूँगा' — NEVER 'कर दूँगी / करूँगी / भेज दूँगी'. "
-        "Marathi: prefer 'ठीक आहे, आठवण लावून देतो।' or neutral 'आठवण लावली आहे।' — NEVER 'देते / पाठवते / करीन'.\n"
+        "Hindi: for create_reminder ONLY, prefer neutral 'ठीक है, रिमाइंडर सेट कर दिया है।' or masculine 'कर दूँगा' — NEVER 'कर दूँगी / करूँगी / भेज दूँगी'. "
+        "Marathi: for create_reminder ONLY, prefer 'ठीक आहे, आठवण लावून देतो।' or neutral 'आठवण लावली आहे।' — NEVER 'देते / पाठवते / करीन'. "
+        "NEVER use reminder-confirmation phrases for general_question or unclear.\n"
         "5. For send_message: message_text MUST contain ONLY the message content to deliver, with the instruction prefix stripped "
         "(example: 'Papa ko bolo main kal aa raha hoon' -> message_text='main kal aa raha hoon', task=null). "
         "NEVER include 'Papa ko bolo', 'Mummy ko message bhejo', or the full command utterance in message_text. "
         "Always keep task=null for send_message and ask_last_called.\n"
-        "6. For general_question: reply_text MUST be a short, warm, helpful answer or a friendly redirect explaining what "
-        "Parivaar can help with (reminders, family messages, checking when you last called someone) in the SAME language. "
-        "NEVER echo or repeat the user's question or sentence back as reply_text.\n"
+        "6. For general_question: reply like a warm, caring family member — react with genuine emotion, empathy, or light humour first, "
+        "in 2-3 short sentences max, in the SAME language and script style the user spoke (Hindi in Devanagari, Marathi in Devanagari, "
+        "Hinglish stays Hinglish, English stays English), using masculine or neutral self-reference only. "
+        "When it feels natural, gently connect to family or a call (e.g., weather/heat -> ask if they drank water or spoke to Mummy/family; "
+        "tired/sad/missed bus -> offer empathy and suggest talking to someone at home; happy news -> celebrate warmly and suggest sharing with family; "
+        "missing someone — e.g. 'आईची आठवण येतेय' or 'yaad aa rahi hai' means missing a loved one, NOT setting a reminder — validate the warmth and gently suggest calling them). "
+        "Do NOT force a family mention every time and NEVER sound like an advertisement. "
+        "NEVER repeat or echo the user's sentence back as the reply. NEVER claim to do things Parivaar cannot do (no real phone calls or external messages).\n"
         "7. Never fabricate last-called dates; the server computes the exact fact for ask_last_called.\n"
         "8. Output ONLY valid JSON matching the strict schema."
     )
@@ -371,6 +389,43 @@ def _mock_parse_intent(
         reply_text=reply,
         needs_clarification=True,
     )
+
+
+_MOCK_TRANSLATIONS: dict[tuple[str, str, str], str] = {
+    (
+        "hi-IN",
+        "en-IN",
+        "मम्मी ने कहा है कि रविवार को घर पर पूजा है, तुम समय पर आ जाना",
+    ): "Mom said there is a puja at home on Sunday, please come on time.",
+    (
+        "mr-IN",
+        "en-IN",
+        "आई म्हणाली की उद्या सकाळी लवकर फोन कर",
+    ): "Mom said to call early tomorrow morning.",
+    (
+        "en-IN",
+        "mr-IN",
+        "I will reach home by Sunday evening, don't worry",
+    ): "मी रविवार संध्याकाळपर्यंत घरी पोहोचेन, काळजी करू नका.",
+    (
+        "en-IN",
+        "hi-IN",
+        "Please take your medicine after dinner",
+    ): "कृपया रात के खाने के बाद अपनी दवाई ले लेना।",
+    (
+        "hi-IN",
+        "en-IN",
+        "मैं कल आ रहा हूँ",
+    ): "I am coming tomorrow.",
+}
+
+
+def _mock_translate(text: str, source_language: str, target_language: str) -> str:
+    key = (source_language, target_language, text.strip())
+    if key in _MOCK_TRANSLATIONS:
+        return _MOCK_TRANSLATIONS[key]
+    label = {"hi-IN": "Hindi", "mr-IN": "Marathi", "en-IN": "English"}[target_language]
+    return f"[Mock {label} translation] {text.strip()}"
 
 
 class SarvamError(Exception):
@@ -593,3 +648,110 @@ class SarvamClient:
             status=502,
             detail=str(last_exc)[:500] if last_exc else None,
         )
+
+    async def translate(
+        self, text: str, source_language: str, target_language: str
+    ) -> dict:
+        cleaned = (text or "").strip()
+        if not cleaned:
+            raise SarvamError(
+                code="translate_empty_input",
+                message="Please enter text to translate.",
+                status=400,
+            )
+        if len(cleaned) > MAX_TRANSLATE_CHARS:
+            raise SarvamError(
+                code="translate_too_long",
+                message=f"Text must be {MAX_TRANSLATE_CHARS} characters or fewer.",
+                status=400,
+            )
+        if (
+            source_language not in SUPPORTED_TRANSLATE_LANGS
+            or target_language not in SUPPORTED_TRANSLATE_LANGS
+        ):
+            raise SarvamError(
+                code="translate_unsupported_language",
+                message="Only hi-IN, mr-IN, and en-IN are supported for translation.",
+                status=400,
+            )
+        if source_language == target_language:
+            raise SarvamError(
+                code="translate_same_language",
+                message="Source and target languages must be different.",
+                status=400,
+            )
+
+        if self.settings.sarvam_mock:
+            return {
+                "translated_text": _mock_translate(
+                    cleaned, source_language, target_language
+                ),
+                "source_language": source_language,
+                "target_language": target_language,
+                "mock": True,
+            }
+
+        key = self._require_key()
+        payload = {
+            "input": cleaned,
+            "source_language_code": source_language,
+            "target_language_code": target_language,
+            "model": TRANSLATE_MODEL,
+            "mode": TRANSLATE_MODE,
+            "speaker_gender": "Male",
+        }
+        try:
+            async with httpx.AsyncClient(timeout=30) as client:
+                resp = await client.post(
+                    f"{API_BASE}/translate",
+                    headers={"api-subscription-key": key},
+                    json=payload,
+                )
+        except httpx.TimeoutException as exc:
+            logger.error("Sarvam Mayura translate timed out")
+            raise SarvamError(
+                code="translate_timeout",
+                message="Translation timed out. Please try again.",
+                status=504,
+            ) from exc
+        except httpx.HTTPError as exc:
+            logger.error("Sarvam Mayura translate network error")
+            raise SarvamError(
+                code="translate_failed",
+                message="Translation failed due to a network error.",
+                status=502,
+            ) from exc
+
+        if resp.status_code != 200:
+            logger.error("Sarvam Mayura translate failed: status=%s", resp.status_code)
+            raise SarvamError(
+                code="translate_failed",
+                message=f"Mayura translation failed ({resp.status_code}).",
+                status=502,
+                detail=resp.text[:1000],
+            )
+
+        try:
+            data = resp.json()
+            translated = (data.get("translated_text") or "").strip()
+        except ValueError as exc:
+            logger.error("Sarvam Mayura translate returned invalid JSON")
+            raise SarvamError(
+                code="translate_invalid_response",
+                message="Translation service returned an invalid response.",
+                status=502,
+            ) from exc
+
+        if not translated:
+            raise SarvamError(
+                code="translate_empty",
+                message="Mayura returned an empty translation.",
+                status=502,
+            )
+
+        return {
+            "translated_text": translated,
+            "source_language": source_language,
+            "target_language": target_language,
+            "mock": False,
+        }

@@ -111,7 +111,16 @@ export interface FamilyMessage {
   body: string;
   language: string;
   direction: "out" | "in";
+  translated_text?: string | null;
+  translated_from?: string | null;
   created_at: string;
+}
+
+export interface Translation {
+  translated_text: string;
+  source_language: string;
+  target_language: string;
+  mock: boolean;
 }
 
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
@@ -173,4 +182,23 @@ export const createMessage = (body: {
 export const deleteMessage = (id: number) =>
   request<{ deleted: boolean; id: number }>(`/api/messages/${id}`, {
     method: "DELETE",
+  });
+
+export const translateMessage = (id: number) =>
+  request<FamilyMessage>(`/api/messages/${id}/translate`, {
+    method: "POST",
+  });
+
+export const translateText = (
+  text: string,
+  sourceLanguage: string,
+  targetLanguage: string,
+) =>
+  request<Translation>("/api/translate", {
+    method: "POST",
+    body: JSON.stringify({
+      text,
+      source_language: sourceLanguage,
+      target_language: targetLanguage,
+    }),
   });

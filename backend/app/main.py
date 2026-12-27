@@ -7,7 +7,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from .config import get_settings
-from .crud import ApiProblem, api_problem_handler, router as crud_router
+from .crud import ApiProblem, api_problem_handler, message_out, router as crud_router
 from .db import Database, FamilyMember, Message, Reminder
 from .sarvam_client import IST, SarvamClient, SarvamError, now_ist
 
@@ -43,6 +43,12 @@ class SpeakRequest(BaseModel):
 class IntentRequest(BaseModel):
     text: str = Field(min_length=1, max_length=2000)
     language: str = "hi-IN"
+
+
+class TranslateRequest(BaseModel):
+    text: str = ""
+    source_language: str
+    target_language: str
 
 
 _NAME_ALIASES: dict[str, tuple[str, ...]] = {
@@ -103,6 +109,59 @@ def _last_called_reply(member: FamilyMember, language: str, now_utc: datetime) -
     }[lang]
 
 
+def _is_self_member(member: FamilyMember) -> bool:
+    name = (member.name or "").strip().lower()
+    relation = (member.relation or "").strip().lower()
+    return name == "jivhesh" or relation in ("you", "self", "मी", "मैं", "आप")
+
+
+def _oldest_family_member(members: list[FamilyMember]) -> FamilyMember | None:
+    candidates = [m for m in members if not _is_self_member(m)]
+    if not candidates:
+        return None
+
+    def sort_key(m: FamilyMember):
+        if m.last_talked_at is None:
+            return (0, datetime.min.replace(tzinfo=timezone.utc))
+        ts = m.last_talked_at
+        if ts.tzinfo is None:
+            ts = ts.replace(tzinfo=timezone.utc)
+        return (1, ts.astimezone(timezone.utc))
+
+    return min(candidates, key=sort_key)
+
+
+def _recommend_call_reply(member: FamilyMember, language: str, now_utc: datetime) -> str:
+    lang = "mr" if language.startswith("mr") else ("en" if language.startswith("en") else "hi")
+    if member.last_talked_at is None:
+        return {
+            "hi": f"आज {member.name} को कॉल कीजिए, उनसे अभी तक बात नहीं हुई है।",
+            "mr": f"आज {member.name} यांना कॉल करा, त्यांच्याशी अजून बोलणं झालं नाही.",
+            "en": f"Call {member.name} today — you haven't spoken to them yet.",
+        }[lang]
+    then = member.last_talked_at
+    if then.tzinfo is None:
+        then = then.replace(tzinfo=timezone.utc)
+    days = (now_utc.astimezone(IST).date() - then.astimezone(IST).date()).days
+    if days <= 0:
+        return {
+            "hi": f"आज सबसे बात हो चुकी है! फिर भी {member.name} को एक बार हैलो कह दीजिए?",
+            "mr": f"आज सगळ्यांशी बोलणं झालं आहे! तरीही {member.name} यांना एकदा हॅलो म्हणायचं का?",
+            "en": f"You've already spoken to everyone today! Maybe check in on {member.name} again?",
+        }[lang]
+    if days == 1:
+        return {
+            "hi": f"आज {member.name} को कॉल कीजिए, उनसे कल बात हुई थी।",
+            "mr": f"आज {member.name} यांना कॉल करा, त्यांच्याशी काल बोलणं झालं होतं.",
+            "en": f"Call {member.name} today — you last spoke yesterday.",
+        }[lang]
+    return {
+        "hi": f"आज {member.name} को कॉल कीजिए, उनसे {days} दिन पहले बात हुई थी।",
+        "mr": f"आज {member.name} यांना कॉल करा, त्यांच्याशी {days} दिवसांपूर्वी बोलणं झालं होतं.",
+        "en": f"Call {member.name} today — you last spoke {days} days ago.",
+    }[lang]
+
+
 def _has_tomorrow_word(text: str) -> bool:
     lower = text.lower()
     if any(w in text for w in ("कल", "उद्या")):
@@ -150,6 +209,41 @@ async def speak(payload: SpeakRequest) -> dict:
     return await client.speak(payload.text, payload.language_code)
 
 
+_ECHO_FALLBACKS = {
+    "mr": "अरेरे, समजलं मला. काळजी करू नका, सगळं ठीक होईल. घरी कोणाशी तरी बोलून पाहिलंत का?",
+    "hi": "अरे, समझ गया। चिंता मत कीजिए, सब ठीक हो जाएगा। घर पर किसी से बात करके देखिए।",
+    "en": "I hear you. Don't worry, everything will be alright. Have you talked to someone at home today?",
+}
+
+_CLARIFY_FALLBACKS = {
+    "mr": "थोडं स्पष्ट सांगाल का? काय आणि कधी आठवण करायची आहे?",
+    "hi": "थोड़ा स्पष्ट बताइए, क्या और कब याद दिलाना है?",
+    "en": "Could you clarify what and when?",
+}
+
+
+def _lang_key(language: str) -> str:
+    if language.startswith("mr"):
+        return "mr"
+    if language.startswith("en"):
+        return "en"
+    return "hi"
+
+
+def _echo_fallback(language: str) -> str:
+    return _ECHO_FALLBACKS[_lang_key(language)]
+
+
+def _clarify_fallback(language: str) -> str:
+    return _CLARIFY_FALLBACKS[_lang_key(language)]
+
+
+def _reply_fallback(language: str, intent: str, needs_clarification: bool) -> str:
+    if needs_clarification or intent in ("create_reminder", "send_message", "unclear"):
+        return _clarify_fallback(language)
+    return _echo_fallback(language)
+
+
 @app.post("/api/intent")
 async def intent_action(payload: IntentRequest, request: Request) -> dict:
     database: Database = request.app.state.database
@@ -164,6 +258,33 @@ async def intent_action(payload: IntentRequest, request: Request) -> dict:
             payload.text, payload.language, family_names, now=current_ist
         )
 
+        # Empty-reply & echo guard: retry once if reply_text is blank/whitespace
+        # or if general_question echoes the user verbatim; fall back if still bad.
+        is_empty = not result.reply_text.strip()
+        is_echo = (
+            result.intent == "general_question"
+            and result.reply_text.strip() == payload.text.strip()
+        )
+        if is_empty or is_echo:
+            retry_result, retry_mock = await client.parse_intent(
+                payload.text, payload.language, family_names, now=current_ist
+            )
+            is_mock = is_mock or retry_mock
+            retry_empty = not retry_result.reply_text.strip()
+            retry_echo = (
+                retry_result.intent == "general_question"
+                and retry_result.reply_text.strip() == payload.text.strip()
+            )
+            if not retry_empty and not retry_echo:
+                result = retry_result
+            else:
+                fallback = _reply_fallback(
+                    payload.language,
+                    retry_result.intent,
+                    retry_result.needs_clarification or result.needs_clarification,
+                )
+                result = retry_result.model_copy(update={"reply_text": fallback})
+
         # Never invent a family member; only keep a matched DB member name.
         matched = _match_member(members, result.person_name)
         safe_person_name = matched.name if matched else None
@@ -177,12 +298,21 @@ async def intent_action(payload: IntentRequest, request: Request) -> dict:
                 reply_text = _last_called_reply(matched, payload.language, current_utc)
                 needs_clarification = False
             else:
-                needs_clarification = True
-                if not reply_text.strip():
+                oldest = _oldest_family_member(members)
+                if oldest is not None:
+                    safe_person_name = oldest.name
+                    reply_text = _recommend_call_reply(oldest, payload.language, current_utc)
+                    needs_clarification = False
+                else:
+                    needs_clarification = True
                     reply_text = (
-                        "कोणाबद्दल विचारायचं आहे?"
+                        "अजून कुटुंबातील इतर कोणाचंही नाव जोडलेलं नाही."
                         if payload.language.startswith("mr")
-                        else "आप किसके बारे में पूछ रहे हैं?"
+                        else (
+                            "You haven't added any family members yet."
+                            if payload.language.startswith("en")
+                            else "अभी परिवार के किसी अन्य सदस्य का नाम नहीं जुड़ा है।"
+                        )
                     )
 
         elif result.intent == "create_reminder":
@@ -256,17 +386,37 @@ async def intent_action(payload: IntentRequest, request: Request) -> dict:
                         else "यह संदेश किसे भेजना है?"
                     )
             elif not needs_clarification and (result.message_text or "").strip():
+                msg_lang = _normalize_lang(payload.language)
+                msg_body = result.message_text.strip()
+                translated_text: str | None = None
+                translated_from: str | None = None
+                if msg_lang in ("hi-IN", "mr-IN"):
+                    try:
+                        tr = await client.translate(msg_body, msg_lang, "en-IN")
+                        translated_text = tr["translated_text"]
+                        translated_from = msg_lang
+                    except SarvamError:
+                        # Never lose a family message if translation is unavailable.
+                        translated_text = None
+                        translated_from = None
                 message = Message(
                     person_id=matched.id,
-                    body=result.message_text.strip(),
-                    language=_normalize_lang(payload.language),
+                    body=msg_body,
+                    language=msg_lang,
                     direction="out",
+                    translated_text=translated_text,
+                    translated_from=translated_from,
                 )
                 session.add(message)
                 session.commit()
                 created = {"type": "message", "id": message.id}
             else:
                 needs_clarification = True
+
+        if not reply_text.strip() or reply_text.strip() == payload.text.strip():
+            reply_text = _reply_fallback(
+                payload.language, result.intent, needs_clarification
+            )
 
         return {
             "intent": result.intent,
@@ -279,3 +429,46 @@ async def intent_action(payload: IntentRequest, request: Request) -> dict:
             "created": created,
             "mock": is_mock,
         }
+
+
+@app.post("/api/translate")
+async def translate(payload: TranslateRequest) -> dict:
+    return await client.translate(
+        payload.text, payload.source_language, payload.target_language
+    )
+
+
+def _guess_devanagari_lang(text: str) -> str | None:
+    if not re.search(r"[\u0900-\u097F]", text):
+        return None
+    mr_markers = ("ळ", "आहे", "मला", "तुला", "माझा", "माझी", "तुझा", "नाही", "पाहिजे", "उद्या", "आई", "बाबा")
+    if any(m in text for m in mr_markers):
+        return "mr-IN"
+    return "hi-IN"
+
+
+@app.post("/api/messages/{message_id}/translate")
+async def translate_existing_message(message_id: int, request: Request) -> dict:
+    database: Database = request.app.state.database
+    with database.session() as session:
+        message = session.get(Message, message_id)
+        if message is None:
+            raise ApiProblem("message_not_found", "Message not found.", status=404)
+        # Idempotent if already translated
+        if message.translated_text:
+            return message_out(message)
+        source_lang = message.language
+        if source_lang == "en-IN":
+            guessed = _guess_devanagari_lang(message.body)
+            if guessed is None:
+                raise SarvamError(
+                    code="translate_same_language",
+                    message="This message is already in English.",
+                    status=400,
+                )
+            source_lang = guessed
+        tr = await client.translate(message.body, source_lang, "en-IN")
+        message.translated_text = tr["translated_text"]
+        message.translated_from = source_lang
+        session.commit()
+        return message_out(message)

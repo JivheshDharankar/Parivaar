@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, String, Text, create_engine, event
+from sqlalchemy import Boolean, DateTime, ForeignKey, String, Text, create_engine, event, inspect, text
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
 
 
@@ -65,6 +65,8 @@ class Message(Base):
     body: Mapped[str] = mapped_column(Text)
     language: Mapped[str] = mapped_column(String(10), default="hi-IN")
     direction: Mapped[str] = mapped_column(String(3), default="out")  # out | in
+    translated_text: Mapped[str | None] = mapped_column(Text, nullable=True, default=None)
+    translated_from: Mapped[str | None] = mapped_column(String(10), nullable=True, default=None)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow
     )
@@ -99,10 +101,25 @@ class Database:
         self._ensure_initialized()
         return self.session_factory()
 
+    def _ensure_message_translation_columns(self) -> None:
+        """Additive, idempotent migration for SQLite and PostgreSQL/Neon."""
+        inspector = inspect(self.engine)
+        if "messages" not in inspector.get_table_names():
+            return
+        existing = {col["name"] for col in inspector.get_columns("messages")}
+        with self.engine.begin() as conn:
+            if "translated_text" not in existing:
+                conn.execute(text("ALTER TABLE messages ADD COLUMN translated_text TEXT"))
+            if "translated_from" not in existing:
+                conn.execute(
+                    text("ALTER TABLE messages ADD COLUMN translated_from VARCHAR(10)")
+                )
+
     def _ensure_initialized(self) -> None:
         if self._initialized:
             return
         Base.metadata.create_all(self.engine)
+        self._ensure_message_translation_columns()
         with self.session_factory() as session:
             if session.query(FamilyMember).count() == 0:
                 now = utcnow()

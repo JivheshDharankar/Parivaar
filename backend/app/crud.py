@@ -111,6 +111,8 @@ def message_out(m: Message) -> dict:
         "body": m.body,
         "language": m.language,
         "direction": m.direction,
+        "translated_text": m.translated_text,
+        "translated_from": m.translated_from,
         "created_at": _iso(m.created_at),
     }
 

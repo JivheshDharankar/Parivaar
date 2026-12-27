@@ -495,3 +495,179 @@ describe("Parivaar Day 2 — 105B intent flow", () => {
     expect(screen.getByRole("button", { name: /फिर कोशिश करें/ })).toBeInTheDocument();
   });
 });
+
+describe("Parivaar Day 3 — Mayura translation & Reply Bridge", () => {
+  it("shows original message, English translation, and Mayura label", async () => {
+    const state = seedState();
+    state.messages.push({
+      id: 77,
+      person_id: 1,
+      body: "मम्मी ने कहा है कि रविवार को घर पर पूजा है, तुम समय पर आ जाना",
+      language: "hi-IN",
+      direction: "in",
+      translated_text: "Mom said there is a puja at home on Sunday, please come on time.",
+      translated_from: "hi-IN",
+      created_at: daysAgo(0),
+    });
+    installApi(state);
+    render(<App />);
+    await screen.findAllByText("मम्मी");
+    fireEvent.click(screen.getAllByRole("button", { name: /संदेश/ })[0]);
+
+    expect(
+      await screen.findByText("मम्मी ने कहा है कि रविवार को घर पर पूजा है, तुम समय पर आ जाना"),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText("Mom said there is a puja at home on Sunday, please come on time."),
+    ).toBeInTheDocument();
+    expect(screen.getByText("Mayura द्वारा अनुवादित")).toBeInTheDocument();
+  });
+
+  it("outgoing message bubbles show translation + Mayura label or Translate button when null", async () => {
+    const state = seedState();
+    state.messages.push(
+      {
+        id: 91,
+        person_id: 1,
+        body: "मी संध्याकाळी येतो",
+        language: "mr-IN",
+        direction: "out",
+        translated_text: "I am coming in the evening.",
+        translated_from: "mr-IN",
+        created_at: daysAgo(0),
+      },
+      {
+        id: 92,
+        person_id: 1,
+        body: "मला चहा पाहिजे",
+        language: "en-IN",
+        direction: "out",
+        translated_text: null,
+        translated_from: null,
+        created_at: daysAgo(0),
+      },
+    );
+    installApi(state);
+    render(<App />);
+    await screen.findAllByText("मम्मी");
+    fireEvent.click(screen.getAllByRole("button", { name: /संदेश/ })[0]);
+
+    const translatedText = await screen.findByText("मी संध्याकाळी येतो");
+    const translatedLi = translatedText.closest("li")!;
+    expect(within(translatedLi).getByText("I am coming in the evening.")).toBeInTheDocument();
+    expect(within(translatedLi).getByText("Mayura द्वारा अनुवादित")).toBeInTheDocument();
+
+    const untranslatedText = await screen.findByText("मला चहा पाहिजे");
+    const untranslatedLi = untranslatedText.closest("li")!;
+    expect(
+      within(untranslatedLi).getByRole("button", { name: /^अनुवाद करें$/ }),
+    ).toBeInTheDocument();
+  });
+
+  it("Translate button handles error + retry and displays translation", async () => {
+    const state = seedState();
+    state.messages.push({
+      id: 88,
+      person_id: 1,
+      body: "आई म्हणाली की उद्या सकाळी लवकर फोन कर",
+      language: "mr-IN",
+      direction: "in",
+      translated_text: null,
+      translated_from: null,
+      created_at: daysAgo(0),
+    });
+    const { fetchMock } = installApi(state);
+    const original = fetchMock.getMockImplementation()!;
+    let attempts = 0;
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (url === "/api/messages/88/translate" && init?.method === "POST") {
+        attempts += 1;
+        if (attempts === 1) {
+          return {
+            ok: false,
+            status: 502,
+            json: async () => ({
+              error: { code: "translate_failed", message: "Mayura failed" },
+            }),
+          };
+        }
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            ...state.messages[0],
+            translated_text: "Mom said to call early tomorrow morning.",
+            translated_from: "mr-IN",
+          }),
+        };
+      }
+      return original(url, init);
+    });
+
+    render(<App />);
+    await screen.findAllByText("मम्मी");
+    fireEvent.click(screen.getAllByRole("button", { name: /संदेश/ })[0]);
+    const msgText = await screen.findByText("आई म्हणाली की उद्या सकाळी लवकर फोन कर");
+    const msgLi = msgText.closest("li")!;
+    const translateBtn = within(msgLi).getByRole("button", { name: /^अनुवाद करें$/ });
+    fireEvent.click(translateBtn);
+
+    // First attempt fails honestly with retry
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(/अनुवाद नहीं हो पाया/);
+    fireEvent.click(within(alert).getByRole("button", { name: /फिर कोशिश करें/ }));
+
+    expect(
+      await screen.findByText("Mom said to call early tomorrow morning."),
+    ).toBeInTheDocument();
+    expect(attempts).toBe(2);
+  });
+
+  it("Reply Bridge translates English to Marathi and speaks via Bulbul", async () => {
+    const { fetchMock } = installApi();
+    const original = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (url === "/api/translate" && init?.method === "POST") {
+        const body = JSON.parse(init.body as string);
+        expect(body.source_language).toBe("en-IN");
+        expect(body.target_language).toBe("mr-IN");
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            translated_text: "मी रविवार संध्याकाळपर्यंत घरी पोहोचेन, काळजी करू नका.",
+            source_language: "en-IN",
+            target_language: "mr-IN",
+            mock: true,
+          }),
+        };
+      }
+      return original(url, init);
+    });
+
+    render(<App />);
+    await screen.findAllByText("मम्मी");
+    fireEvent.click(screen.getAllByRole("button", { name: /संदेश/ })[0]);
+
+    const bridgeInput = await screen.findByLabelText(/Reply Bridge/);
+    fireEvent.change(bridgeInput, {
+      target: { value: "I will reach home by Sunday evening, don't worry" },
+    });
+    // Default target in bridge is mr-IN
+    const bridgeForm = bridgeInput.closest("form")!;
+    fireEvent.click(within(bridgeForm).getByRole("button", { name: /अनुवाद करें/ }));
+
+    expect(
+      await screen.findByText("मी रविवार संध्याकाळपर्यंत घरी पोहोचेन, काळजी करू नका."),
+    ).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /बोलकर सुनें/ }));
+    await waitFor(() => {
+      const speakCall = fetchMock.mock.calls.find(([url]) => url === "/api/speak");
+      expect(speakCall).toBeTruthy();
+      const payload = JSON.parse((speakCall![1] as RequestInit).body as string);
+      expect(payload.text).toBe("मी रविवार संध्याकाळपर्यंत घरी पोहोचेन, काळजी करू नका.");
+      expect(payload.language_code).toBe("mr-IN");
+    });
+  });
+});

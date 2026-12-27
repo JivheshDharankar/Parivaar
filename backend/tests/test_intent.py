@@ -390,8 +390,342 @@ def test_system_prompt_includes_explicit_dates_and_no_echo_rule():
     assert "2026-12-26" in prompt
     assert "2026-12-27" in prompt
     assert "2026-12-28" in prompt
-    assert "NEVER echo or repeat" in prompt
+    assert "NEVER repeat or echo" in prompt
+    assert "warm, caring family member" in prompt
+    assert "2-3 short sentences" in prompt
+    assert "advertisement" in prompt
     assert "MALE" in prompt
     assert "NEVER feminine" in prompt
     assert "कर दूँगी" in prompt
     assert "देते" in prompt
+    assert "आज कोणाला कॉल करायचा आहे?" in prompt
+    assert "Aaj kise call karna hai?" in prompt
+    assert "Who should I call today?" in prompt
+    assert "Mummy se last kab baat hui?" in prompt
+    assert "ALWAYS ask_last_called, NEVER general_question" in prompt
+    assert "REPLY LANGUAGE RULE (NO EXCEPTIONS)" in prompt
+    assert "English input -> English reply" in prompt
+
+
+def test_echo_guard_retries_then_uses_warm_fallback(monkeypatch, tmp_path):
+    client, _ = make_client(monkeypatch, tmp_path, mock=False, key="test-key")
+    calls = {"n": 0}
+    user_text = "माझी बस चुकली, उशीर झाला"
+
+    async def fake_post(self, url, **kwargs):
+        calls["n"] += 1
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {
+                        "message": {
+                            "content": json.dumps(
+                                {
+                                    "intent": "general_question",
+                                    "person_name": None,
+                                    "task": None,
+                                    "remind_at_iso": None,
+                                    "message_text": None,
+                                    "reply_text": user_text,
+                                    "needs_clarification": False,
+                                }
+                            )
+                        }
+                    }
+                ]
+            },
+        )
+
+    monkeypatch.setattr(httpx.AsyncClient, "post", fake_post)
+    resp = client.post(
+        "/api/intent",
+        json={"text": user_text, "language": "mr-IN"},
+    )
+    assert resp.status_code == 200
+    assert calls["n"] == 2  # initial + 1 retry
+    body = resp.json()
+    assert body["reply_text"] != user_text
+    assert "काळजी करू नका" in body["reply_text"]
+
+
+def test_echo_guard_uses_retry_if_warm(monkeypatch, tmp_path):
+    client, _ = make_client(monkeypatch, tmp_path, mock=False, key="test-key")
+    calls = {"n": 0}
+    user_text = "माझी बस चुकली, उशीर झाला"
+
+    async def fake_post(self, url, **kwargs):
+        calls["n"] += 1
+        reply = (
+            user_text
+            if calls["n"] == 1
+            else "अरेरे, बस चुकली का? काळजी करू नका, घरी कळवून ठेवा."
+        )
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {
+                        "message": {
+                            "content": json.dumps(
+                                {
+                                    "intent": "general_question",
+                                    "person_name": None,
+                                    "task": None,
+                                    "remind_at_iso": None,
+                                    "message_text": None,
+                                    "reply_text": reply,
+                                    "needs_clarification": False,
+                                }
+                            )
+                        }
+                    }
+                ]
+            },
+        )
+
+    monkeypatch.setattr(httpx.AsyncClient, "post", fake_post)
+    resp = client.post(
+        "/api/intent",
+        json={"text": user_text, "language": "mr-IN"},
+    )
+    assert resp.status_code == 200
+    assert calls["n"] == 2
+    assert "अरेरे" in resp.json()["reply_text"]
+
+
+def test_ask_last_called_no_person_recommends_oldest_excluding_self(monkeypatch, tmp_path):
+    client, main_mod = make_client(monkeypatch, tmp_path, mock=False, key="test-key")
+    from app.db import FamilyMember
+
+    now = datetime.now(timezone.utc)
+    with main_mod.app.state.database.session() as session:
+        members = session.query(FamilyMember).all()
+        for m in members:
+            if m.name == "Mummy":
+                m.last_talked_at = now - timedelta(days=1)
+            elif m.name == "Papa":
+                m.last_talked_at = now - timedelta(days=2)
+            elif m.name == "Dadi":
+                m.last_talked_at = now - timedelta(days=7)
+            elif m.name == "Jivhesh":
+                m.last_talked_at = now - timedelta(days=30)  # oldest overall, must be excluded
+        session.commit()
+
+    async def fake_post(self, url, **kwargs):
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {
+                        "message": {
+                            "content": json.dumps(
+                                {
+                                    "intent": "ask_last_called",
+                                    "person_name": None,
+                                    "task": None,
+                                    "remind_at_iso": None,
+                                    "message_text": None,
+                                    "reply_text": "आज कोणाला कॉल करायचा आहे?",
+                                    "needs_clarification": False,
+                                }
+                            )
+                        }
+                    }
+                ]
+            },
+        )
+
+    monkeypatch.setattr(httpx.AsyncClient, "post", fake_post)
+    resp = client.post(
+        "/api/intent",
+        json={"text": "आज कोणाला कॉल करायचा आहे?", "language": "mr-IN"},
+    )
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["intent"] == "ask_last_called"
+    assert body["person_name"] == "Dadi"
+    assert body["needs_clarification"] is False
+    assert "Dadi" in body["reply_text"]
+    assert "Jivhesh" not in body["reply_text"]
+    assert body["reply_text"].strip() != "आज कोणाला कॉल करायचा आहे?"
+    assert body["created"] is None
+
+
+def test_ask_last_called_named_person_answers_from_db_never_model(monkeypatch, tmp_path):
+    client, main_mod = make_client(monkeypatch, tmp_path, mock=False, key="test-key")
+    from app.db import FamilyMember
+
+    now = datetime.now(timezone.utc)
+    with main_mod.app.state.database.session() as session:
+        mummy = session.query(FamilyMember).filter_by(name="Mummy").first()
+        mummy.last_talked_at = now - timedelta(days=3)
+        session.commit()
+
+    user_text = "Mummy se last kab baat hui?"
+
+    async def fake_post(self, url, **kwargs):
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {
+                        "message": {
+                            "content": json.dumps(
+                                {
+                                    "intent": "ask_last_called",
+                                    "person_name": "Mummy",
+                                    "task": None,
+                                    "remind_at_iso": None,
+                                    "message_text": None,
+                                    "reply_text": user_text,
+                                    "needs_clarification": False,
+                                }
+                            )
+                        }
+                    }
+                ]
+            },
+        )
+
+    monkeypatch.setattr(httpx.AsyncClient, "post", fake_post)
+    resp = client.post(
+        "/api/intent",
+        json={"text": user_text, "language": "hi-IN"},
+    )
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["intent"] == "ask_last_called"
+    assert body["person_name"] == "Mummy"
+    assert "Mummy" in body["reply_text"]
+    assert "3" in body["reply_text"]
+    assert body["reply_text"].strip() != user_text
+    assert body["created"] is None
+
+
+def test_ask_last_called_echo_impossible_even_without_other_members(monkeypatch, tmp_path):
+    client, main_mod = make_client(monkeypatch, tmp_path, mock=False, key="test-key")
+    from app.db import FamilyMember
+
+    with main_mod.app.state.database.session() as session:
+        session.query(FamilyMember).filter(FamilyMember.name != "Jivhesh").delete()
+        session.commit()
+
+    user_text = "Who should I call today?"
+
+    async def fake_post(self, url, **kwargs):
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {
+                        "message": {
+                            "content": json.dumps(
+                                {
+                                    "intent": "ask_last_called",
+                                    "person_name": None,
+                                    "task": None,
+                                    "remind_at_iso": None,
+                                    "message_text": None,
+                                    "reply_text": user_text,
+                                    "needs_clarification": False,
+                                }
+                            )
+                        }
+                    }
+                ]
+            },
+        )
+
+    monkeypatch.setattr(httpx.AsyncClient, "post", fake_post)
+    resp = client.post(
+        "/api/intent",
+        json={"text": user_text, "language": "en-IN"},
+    )
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["reply_text"].strip() != user_text
+    assert body["needs_clarification"] is True
+    assert body["created"] is None
+
+
+def test_empty_reply_retries_then_uses_clarification_fallback(monkeypatch, tmp_path):
+    client, _ = make_client(monkeypatch, tmp_path, mock=False, key="test-key")
+    calls = {"n": 0}
+
+    async def fake_post(self, url, **kwargs):
+        calls["n"] += 1
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {
+                        "message": {
+                            "content": json.dumps(
+                                {
+                                    "intent": "create_reminder",
+                                    "person_name": None,
+                                    "task": None,
+                                    "remind_at_iso": None,
+                                    "message_text": None,
+                                    "reply_text": "   ",
+                                    "needs_clarification": True,
+                                }
+                            )
+                        }
+                    }
+                ]
+            },
+        )
+
+    monkeypatch.setattr(httpx.AsyncClient, "post", fake_post)
+    resp = client.post(
+        "/api/intent",
+        json={"text": "Kal yaad dilana", "language": "hi-IN"},
+    )
+    assert resp.status_code == 200
+    body = resp.json()
+    assert calls["n"] == 2
+    assert body["reply_text"] == "थोड़ा स्पष्ट बताइए, क्या और कब याद दिलाना है?"
+    assert body["needs_clarification"] is True
+    assert body["created"] is None
+
+
+def test_empty_reply_uses_retry_when_second_attempt_non_empty(monkeypatch, tmp_path):
+    client, _ = make_client(monkeypatch, tmp_path, mock=False, key="test-key")
+    calls = {"n": 0}
+
+    async def fake_post(self, url, **kwargs):
+        calls["n"] += 1
+        reply = "" if calls["n"] == 1 else "कल कितने बजे और क्या याद दिलाना है?"
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {
+                        "message": {
+                            "content": json.dumps(
+                                {
+                                    "intent": "create_reminder",
+                                    "person_name": None,
+                                    "task": None,
+                                    "remind_at_iso": None,
+                                    "message_text": None,
+                                    "reply_text": reply,
+                                    "needs_clarification": True,
+                                }
+                            )
+                        }
+                    }
+                ]
+            },
+        )
+
+    monkeypatch.setattr(httpx.AsyncClient, "post", fake_post)
+    resp = client.post(
+        "/api/intent",
+        json={"text": "Kal yaad dilana", "language": "hi-IN"},
+    )
+    assert resp.status_code == 200
+    assert calls["n"] == 2
+    assert resp.json()["reply_text"] == "कल कितने बजे और क्या याद दिलाना है?"

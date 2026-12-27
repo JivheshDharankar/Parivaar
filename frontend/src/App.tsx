@@ -16,6 +16,8 @@ import {
   playBase64Audio,
   speakText,
   transcribeAudio,
+  translateMessage,
+  translateText,
   type FamilyMember,
   type FamilyMessage,
   type Reminder,
@@ -89,7 +91,18 @@ const STRINGS = {
       { title: "परिवार के संदेश", sub: "आपकी आवाज़, उनके पास — उनकी भाषा में।" },
       { title: "अपनी भाषा में जवाब", sub: "हिन्दी, मराठी या अंग्रेज़ी — जैसे आप बोलते हैं।" },
     ],
-    footer: "Sarvam AI द्वारा संचालित · Saaras · Sarvam 105B · Bulbul · Call Family More",
+    footer: "Sarvam AI द्वारा संचालित · Saaras · Sarvam 105B · Mayura · Bulbul · Call Family More",
+    translatedByMayura: "Mayura द्वारा अनुवादित",
+    translateBtn: "अनुवाद करें",
+    translating: "अनुवाद हो रहा है…",
+    translateFailed: "अनुवाद नहीं हो पाया। फिर कोशिश करें।",
+    replyBridgeTitle: "जवाब अनुवाद (Reply Bridge)",
+    replyBridgeSub: "अंग्रेज़ी में लिखें, हिन्दी या मराठी में अनुवाद करें और सुनें।",
+    replyBridgePh: "जैसे — I will reach home by Sunday evening",
+    replyBridgeLang: "किस भाषा में?",
+    replyBridgeTranslate: "अनुवाद करें",
+    replyBridgeSpeak: "बोलकर सुनें",
+    replyBridgeNote: "केवल पूर्वावलोकन — परिवार कोई असली कॉल या संदेश नहीं भेजता।",
     loading: "लोड हो रहा है…",
     loadError: "जानकारी नहीं मिल पाई। सर्वर चालू है या नहीं, देखकर फिर कोशिश करें।",
     addReminder: "नया रिमाइंडर जोड़ें",
@@ -174,7 +187,18 @@ const STRINGS = {
       { title: "कुटुंबाचे संदेश", sub: "तुमचा आवाज, त्यांच्यापर्यंत — त्यांच्या भाषेत." },
       { title: "स्वतःच्या भाषेत उत्तर", sub: "हिंदी, मराठी किंवा इंग्रजी — जसं तुम्ही बोलता." },
     ],
-    footer: "Sarvam AI द्वारे संचालित · Saaras · Sarvam 105B · Bulbul · Call Family More",
+    footer: "Sarvam AI द्वारे संचालित · Saaras · Sarvam 105B · Mayura · Bulbul · Call Family More",
+    translatedByMayura: "Mayura द्वारे भाषांतरित",
+    translateBtn: "भाषांतर करा",
+    translating: "भाषांतर होत आहे…",
+    translateFailed: "भाषांतर झाले नाही. पुन्हा प्रयत्न करा.",
+    replyBridgeTitle: "उत्तर भाषांतर (Reply Bridge)",
+    replyBridgeSub: "इंग्रजीत लिहा, हिंदी किंवा मराठीत भाषांतर करा आणि ऐका.",
+    replyBridgePh: "जसं — I will reach home by Sunday evening",
+    replyBridgeLang: "कोणत्या भाषेत?",
+    replyBridgeTranslate: "भाषांतर करा",
+    replyBridgeSpeak: "बोलून ऐका",
+    replyBridgeNote: "फक्त पूर्वावलोकन — परिवार कोणताही खरा कॉल किंवा संदेश पाठवत नाही.",
     loading: "लोड होत आहे…",
     loadError: "माहिती मिळाली नाही. सर्व्हर सुरू आहे का पहा आणि पुन्हा प्रयत्न करा.",
     addReminder: "नवीन रिमाइंडर जोडा",
@@ -259,7 +283,18 @@ const STRINGS = {
       { title: "Family messages", sub: "Your voice, delivered to them — in their language." },
       { title: "Replies in your language", sub: "Hindi, Marathi or English — just like you speak." },
     ],
-    footer: "Powered by Sarvam AI · Saaras · Sarvam 105B · Bulbul · Call Family More",
+    footer: "Powered by Sarvam AI · Saaras · Sarvam 105B · Mayura · Bulbul · Call Family More",
+    translatedByMayura: "Translated by Mayura",
+    translateBtn: "Translate",
+    translating: "Translating…",
+    translateFailed: "Translation failed. Please try again.",
+    replyBridgeTitle: "Reply Bridge",
+    replyBridgeSub: "Type a reply in English, translate to Hindi or Marathi, and hear it spoken.",
+    replyBridgePh: "e.g. I will reach home by Sunday evening",
+    replyBridgeLang: "Translate to",
+    replyBridgeTranslate: "Translate",
+    replyBridgeSpeak: "Speak",
+    replyBridgeNote: "Preview only — Parivaar does not send real messages or place calls.",
     loading: "Loading…",
     loadError: "Couldn't load your family info. Check the server is running and try again.",
     addReminder: "Add a reminder",
@@ -1004,7 +1039,7 @@ export default function App() {
             </div>
           </header>
 
-          <main className="mx-auto w-full max-w-5xl px-4 pb-32 pt-7 sm:px-6 lg:pb-16 lg:pt-9">
+          <main className="mx-auto w-full max-w-5xl px-4 pb-32 pt-8 sm:px-6 sm:pt-10 lg:pb-16 lg:pt-12">
             {loadError && (
               <div role="alert" className="glass mx-auto mb-8 flex max-w-3xl flex-wrap items-center gap-4 rounded-3xl p-5 shadow-card">
                 <AlertIcon className="h-7 w-7 shrink-0 text-amber-glow" />
@@ -1427,7 +1462,7 @@ function HomeView(p: HomeProps) {
         </div>
 
         <h1
-          className="rise-in mt-6 text-4xl font-extrabold leading-[1.2] tracking-tight text-white sm:text-5xl lg:text-6xl"
+          className="rise-in mt-7 text-4xl font-extrabold leading-[1.24] tracking-tight text-white sm:text-5xl lg:text-6xl"
           style={{ animationDelay: "0.14s" }}
         >
           {t.greeting}
@@ -2013,6 +2048,65 @@ function MessagesView({
 }) {
   const [draft, setDraft] = useState("");
   const [sending, setSending] = useState(false);
+  const [translatingIds, setTranslatingIds] = useState<Record<number, boolean>>({});
+  const [translateErrors, setTranslateErrors] = useState<Record<number, string>>({});
+
+  // Reply bridge (English -> Hindi/Marathi preview only; does not save as message row)
+  const [bridgeDraft, setBridgeDraft] = useState("");
+  const [bridgeTarget, setBridgeTarget] = useState<"hi-IN" | "mr-IN">("mr-IN");
+  const [bridgeResult, setBridgeResult] = useState("");
+  const [bridgeLoading, setBridgeLoading] = useState(false);
+  const [bridgeSpeaking, setBridgeSpeaking] = useState(false);
+  const [bridgeError, setBridgeError] = useState<string | null>(null);
+
+  async function handleTranslateMessage(m: FamilyMessage) {
+    setTranslatingIds((prev) => ({ ...prev, [m.id]: true }));
+    setTranslateErrors((prev) => {
+      const next = { ...prev };
+      delete next[m.id];
+      return next;
+    });
+    try {
+      const updated = await translateMessage(m.id);
+      setMessages((prev) => prev.map((x) => (x.id === updated.id ? updated : x)));
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : t.translateFailed;
+      setTranslateErrors((prev) => ({ ...prev, [m.id]: msg || t.translateFailed }));
+    } finally {
+      setTranslatingIds((prev) => ({ ...prev, [m.id]: false }));
+    }
+  }
+
+  async function handleBridgeTranslate(e?: React.FormEvent) {
+    e?.preventDefault();
+    const text = bridgeDraft.trim();
+    if (!text || bridgeLoading) return;
+    setBridgeLoading(true);
+    setBridgeError(null);
+    setBridgeResult("");
+    try {
+      const res = await translateText(text, "en-IN", bridgeTarget);
+      setBridgeResult(res.translated_text);
+    } catch (err) {
+      setBridgeError(err instanceof Error ? err.message : t.translateFailed);
+    } finally {
+      setBridgeLoading(false);
+    }
+  }
+
+  async function handleBridgeSpeak() {
+    if (!bridgeResult || bridgeSpeaking) return;
+    setBridgeSpeaking(true);
+    setBridgeError(null);
+    try {
+      const speech = await speakText(bridgeResult, bridgeTarget);
+      playBase64Audio(speech.audio_base64, speech.audio_format);
+    } catch (err) {
+      setBridgeError(err instanceof Error ? err.message : t.errorTitle);
+    } finally {
+      setBridgeSpeaking(false);
+    }
+  }
 
   async function send(e: React.FormEvent) {
     e.preventDefault();
@@ -2125,6 +2219,55 @@ function MessagesView({
                   }`}
                 >
                   <p className="text-xl font-medium leading-snug">{m.body}</p>
+                  {m.translated_text ? (
+                    <div
+                      className={`mt-2.5 border-t pt-2 ${
+                        m.direction === "out" ? "border-white/25" : "border-line-strong"
+                      }`}
+                    >
+                      <p className="text-base leading-snug text-white/95">{m.translated_text}</p>
+                      <p
+                        className={`mt-1 flex items-center gap-1 text-xs font-semibold ${
+                          m.direction === "out" ? "text-white/80" : "text-pine"
+                        }`}
+                      >
+                        <GlobeIcon className="h-3.5 w-3.5 shrink-0" />
+                        {t.translatedByMayura}
+                      </p>
+                    </div>
+                  ) : m.language !== "en-IN" || /[\u0900-\u097F]/.test(m.body) ? (
+                    <div className="mt-2">
+                      <button
+                        type="button"
+                        disabled={!!translatingIds[m.id]}
+                        onClick={() => void handleTranslateMessage(m)}
+                        className={`inline-flex min-h-10 items-center gap-1.5 rounded-full px-3 text-sm font-bold transition active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-glow disabled:opacity-60 ${
+                          m.direction === "out"
+                            ? "bg-white/20 text-white hover:bg-white/30"
+                            : "bg-white/10 text-pine hover:bg-white/15"
+                        }`}
+                      >
+                        {translatingIds[m.id] ? (
+                          <SpinnerIcon className="h-4 w-4" />
+                        ) : (
+                          <GlobeIcon className="h-4 w-4" />
+                        )}
+                        {translatingIds[m.id] ? t.translating : t.translateBtn}
+                      </button>
+                      {translateErrors[m.id] && (
+                        <div className="mt-1.5 flex flex-wrap items-center gap-2 text-xs text-rose-200" role="alert">
+                          <span>{t.translateFailed}</span>
+                          <button
+                            type="button"
+                            onClick={() => void handleTranslateMessage(m)}
+                            className="font-bold underline hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-glow"
+                          >
+                            {t.retry}
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  ) : null}
                   <p className={`mt-1 text-sm ${m.direction === "out" ? "text-white/80" : "text-ink-muted"}`}>
                     {formatDue(m.created_at, uiLang)}
                   </p>
@@ -2170,6 +2313,100 @@ function MessagesView({
             <span className="hidden sm:inline">{t.send}</span>
           </button>
         </form>
+      </div>
+
+      {/* ---------- Reply Bridge (English -> Hindi/Marathi preview + Bulbul speak) ---------- */}
+      <div className="glass mt-6 rounded-3xl p-6 shadow-card">
+        <div className="flex items-start gap-3">
+          <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br from-[#5b6cf0] to-[#9b51e0] text-white shadow-lg shadow-[#5b6cf0]/25">
+            <GlobeIcon className="h-5 w-5" />
+          </span>
+          <div className="min-w-0">
+            <h2 className="text-xl font-extrabold text-white">{t.replyBridgeTitle}</h2>
+            <p className="mt-0.5 text-base text-ink-muted">{t.replyBridgeSub}</p>
+          </div>
+        </div>
+
+        <form onSubmit={handleBridgeTranslate} className="mt-5 space-y-4">
+          <input
+            type="text"
+            value={bridgeDraft}
+            onChange={(e) => setBridgeDraft(e.target.value)}
+            placeholder={t.replyBridgePh}
+            aria-label={t.replyBridgeTitle}
+            className={inputCls}
+          />
+          <div className="flex flex-wrap items-center gap-3">
+            <div role="group" aria-label={t.replyBridgeLang} className="glass flex rounded-full p-1">
+              {(["hi-IN", "mr-IN"] as const).map((code) => {
+                const active = bridgeTarget === code;
+                return (
+                  <button
+                    key={code}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => {
+                      setBridgeTarget(code);
+                      setBridgeResult("");
+                      setBridgeError(null);
+                    }}
+                    className={`min-h-11 rounded-full px-4 text-base font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-glow ${
+                      active ? "bg-white text-night shadow" : "text-white/75 hover:bg-white/10 hover:text-white"
+                    }`}
+                  >
+                    {code === "hi-IN" ? "हिन्दी" : "मराठी"}
+                  </button>
+                );
+              })}
+            </div>
+
+            <button
+              type="submit"
+              disabled={bridgeLoading || !bridgeDraft.trim()}
+              className="inline-flex min-h-12 items-center justify-center gap-2 rounded-full bg-white px-6 text-base font-bold text-night shadow transition hover:bg-amber-glow active:scale-95 disabled:cursor-not-allowed disabled:opacity-45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-glow"
+            >
+              {bridgeLoading ? <SpinnerIcon className="h-5 w-5" /> : <GlobeIcon className="h-5 w-5" />}
+              {bridgeLoading ? t.translating : t.replyBridgeTranslate}
+            </button>
+          </div>
+        </form>
+
+        {bridgeError && (
+          <div
+            role="alert"
+            className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-glow/30 bg-amber-glow/[0.08] px-4 py-3 text-base text-white"
+          >
+            <span>{bridgeError}</span>
+            <button
+              type="button"
+              onClick={() => void handleBridgeTranslate()}
+              className="min-h-10 rounded-full bg-white px-4 text-sm font-bold text-night hover:bg-amber-glow focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-glow"
+            >
+              {t.retry}
+            </button>
+          </div>
+        )}
+
+        {bridgeResult && (
+          <div className="glass-strong mt-4 rounded-2xl p-4">
+            <p className="flex items-center gap-1.5 text-xs font-bold text-pine">
+              <GlobeIcon className="h-3.5 w-3.5" />
+              {t.translatedByMayura}
+            </p>
+            <p className="mt-1.5 text-xl font-semibold leading-snug text-white">{bridgeResult}</p>
+            <button
+              type="button"
+              disabled={bridgeSpeaking}
+              onClick={() => void handleBridgeSpeak()}
+              className="mt-3 inline-flex min-h-12 items-center gap-2 rounded-full bg-gradient-to-r from-saffron to-rose-500 px-5 text-base font-bold text-white shadow-lg shadow-saffron/25 transition hover:brightness-110 active:scale-95 disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-glow"
+            >
+              {bridgeSpeaking ? <SpinnerIcon className="h-5 w-5" /> : <PlayIcon />}
+              {t.replyBridgeSpeak}
+            </button>
+          </div>
+        )}
+
+        <p className="mt-4 text-sm text-ink-muted">{t.replyBridgeNote}</p>
       </div>
     </section>
   );

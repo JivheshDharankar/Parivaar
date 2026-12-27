@@ -39,7 +39,7 @@ targets (≥44px), no login, and no typing required.
 | **Saaras v4** (`saaras:v4`) | Speech-to-text for Hindi / Marathi / Hinglish voice input | ✅ Day 1 (Live) |
 | **Bulbul v4 Flash** (`bulbul:v4-flash`) | Speaks replies back in the elder's language | ✅ Day 1 (Live) |
 | **Sarvam 105B** (`sarvam-105b`) | Intent understanding via Structured Outputs (`POST /v2/chat/completions`, strict JSON schema) | ✅ Day 2 (Live + Mock) |
-| **Mayura** (`mayura:v1`) | Conversational translation of family voice messages | Day 3 |
+| **Mayura** (`mayura:v1`) | Modern-colloquial family message translation (`hi/mr ↔ en`, `POST /translate`) | ✅ Day 3 (Live + Mock) |
 
 One Sarvam API key covers all models. The key lives strictly server-side in
 `backend/.env` and is never committed or exposed to the browser.
@@ -87,6 +87,8 @@ a soft chime WAV reply, proving the full loop without spending API credits.
 | `PATCH / DELETE /api/reminders/{id}` | Toggle done / delete |
 | `GET /api/messages?person_id=` | List messages, optionally filtered per person |
 | `POST / DELETE /api/messages/{id}` | Send / delete a family message |
+| `POST /api/translate` | Text + source/target (`hi-IN`, `mr-IN`, `en-IN`, ≤1,000 chars) → Mayura `modern-colloquial` translation |
+| `POST /api/messages/{id}/translate` | Translate an existing stored message to English (idempotent) |
 
 Storage: SQLAlchemy — SQLite (`backend/parivaar.db`) locally when
 `DATABASE_URL` is unset/commented out, PostgreSQL on Neon in production.
@@ -94,10 +96,10 @@ Storage: SQLAlchemy — SQLite (`backend/parivaar.db`) locally when
 ## Tests & build
 
 ```bash
-# Backend (29 tests — hermetic via PARIVAAR_DISABLE_DOTENV=1 in conftest.py)
+# Backend (45 tests — hermetic via PARIVAAR_DISABLE_DOTENV=1 in conftest.py)
 cd backend && .venv/bin/pip install -r requirements-dev.txt && .venv/bin/python -m pytest -q
 
-# Frontend (17 tests + production build)
+# Frontend (21 tests + production build)
 cd frontend && npm test && npm run build
 ```
 
@@ -114,11 +116,22 @@ cd frontend && npm test && npm run build
 4. `"Mummy se last kab baat hui thi?"` → answers from real DB `last_talked_at` data (never invented)
 5. `"Kal dawai yaad dilana"` → asks clarifying time question, creates nothing
 
+## Day 3 demo sentences (Mayura translation — both directions)
+
+1. Hindi → English: `"मम्मी ने कहा है कि रविवार को घर पर पूजा है, तुम समय पर आ जाना"` → English translation stored on message
+2. Marathi → English: `"आई म्हणाली की उद्या सकाळी लवकर फोन कर"` → English translation
+3. English → Marathi reply bridge: `"I will reach home by Sunday evening, don't worry"` → Marathi, spoken via Bulbul
+4. English → Hindi reply bridge: `"Please take your medicine after dinner"` → Hindi, spoken via Bulbul
+5. Adversarial checks: 1,001-char input rejected (`400`), `hi-IN → hi-IN` rejected (`400`), empty text rejected (`400`)
+
+## Products used
+**Saaras · Sarvam 105B · Mayura · Bulbul**
+
 ## Roadmap
 
 - **25 Dec (Day 1)** — Core voice loop (Saaras v4 → Bulbul v4 Flash), Family/Reminders/Messages CRUD, polished trilingual responsive UI ✅
 - **26 Dec (Day 2)** — Sarvam 105B intent parsing with Structured Outputs → real reminders/messages/last-called answers + spoken confirmation ✅
-- **27 Dec (Day 3)** — Family voice messages with Mayura translation; live last-called nudge refinement
+- **27 Dec (Day 3)** — Mayura `modern-colloquial` two-way translation on messages + English → Hindi/Marathi Reply Bridge spoken via Bulbul ✅
 - **28 Dec (Day 4)** — Elder-friendly polish, error handling, deploy live link
 - **29 Dec (Day 5)** — Demo video, final verification, submit
 
