@@ -446,3 +446,151 @@ def test_alias_helper_maps_hindi_and_marathi_forms():
     assert match_member_by_alias(members, "राजेश") is None
     assert detect_unknown_person("बाबांना सांग मी संध्याकाळी उशिरा येईन", ["Mummy", "Papa", "Dadi", "Jivhesh"]) is None
     assert detect_unknown_person("स्नेहाला सांग मी येत आहे", ["Mummy", "Papa", "Dadi", "Jivhesh"]) == "स्नेहा"
+
+
+def test_unknown_recipient_guard_all_languages_and_no_false_positives(monkeypatch, tmp_path):
+    family = ["Mummy", "Papa", "Dadi", "Jivhesh"]
+    # Exact previously-failing Marathi forms + Hindi/English unknown forms
+    assert detect_unknown_person("अज्ञातझक्स व्यक्तीला उद्या सकाळी ८ वाजता आठवण कर", family) == "अज्ञातझक्स व्यक्ती"
+    assert detect_unknown_person("रोहनझक्स यांना उद्या कॉल करायची आठवण कर", family) == "रोहनझक्स"
+    assert detect_unknown_person("रोहनझक्स को कल सुबह 9 बजे दवाई याद दिलाना", family) == "रोहनझक्स"
+    assert detect_unknown_person("Remind Zorkman tomorrow at 9 am", family) == "Zorkman"
+    assert detect_unknown_person("Remind me to call Zorvax tomorrow at 7 pm", family) == "Zorvax"
+    assert detect_unknown_person("Tell Blorpx I will reach late", family) == "Blorpx"
+    assert detect_unknown_person("Kiranx ko kal subah yaad dilana", family) == "Kiranx"
+
+    # Non-person stopwords and Marathi honorific/infinitive forms must NOT trigger
+    assert detect_unknown_person("मम्मी यांना उद्या सकाळी ८ वाजता आठवण कर", family) is None
+    assert detect_unknown_person("रविवार को सुबह 9 बजे दवा लेना", family) is None
+    assert detect_unknown_person("सुबह को फिरायला जायचे आहे", family) is None
+    assert detect_unknown_person("उद्या सकाळी ७ वाजता बाबांना फिरायला जायची आठवण कर", family) is None
+    assert detect_unknown_person("Remind me to call back tomorrow at 7 pm", family) is None
+    assert detect_unknown_person("Call the doctor tomorrow at 10 am", family) is None
+    assert detect_unknown_person("Remind me to call home tonight", family) is None
+
+    # End-to-end API checks: never create reminder under Everyone for unknown recipients
+    client, _ = make_client(monkeypatch, tmp_path)
+    cases = [
+        ("अज्ञातझक्स व्यक्तीला उद्या सकाळी 8 वाजता आठवण कर", "mr-IN", "अज्ञातझक्स व्यक्ती"),
+        ("रोहनझक्स यांना उद्या कॉल करायची आठवण कर", "mr-IN", "रोहनझक्स"),
+        ("रोहनझक्स को कल सुबह 9 बजे दवाई याद दिलाना", "hi-IN", "रोहनझक्स"),
+        ("Remind Zorkman tomorrow at 9 am", "en-IN", "Zorkman"),
+    ]
+    for text, lang, expected_name in cases:
+        resp = client.post("/api/intent", json={"text": text, "language": lang})
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["created"] is None, f"Unexpectedly created for {text}: {body}"
+        assert body["person_name"] is None
+        assert body["needs_clarification"] is True
+        assert expected_name in body["reply_text"], f"Missing {expected_name} in {body['reply_text']}"
+    assert client.get("/api/reminders").json() == []
+    assert client.get("/api/messages").json() == []
+
+
+def test_post_model_unknown_person_never_saves_everyone_or_generic_message(monkeypatch, tmp_path):
+    client, main_mod = make_client(monkeypatch, tmp_path)
+    fake_now = datetime(2026, 12, 28, 14, 0, 0, tzinfo=IST)
+    monkeypatch.setattr(main_mod, "now_ist", lambda: fake_now)
+
+    # Case 1: Model returns create_reminder with unknown person_name="Zorkman"
+    async def fake_reminder(self, url, **kwargs):
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {
+                        "message": {
+                            "content": json.dumps(
+                                {
+                                    "intent": "create_reminder",
+                                    "person_name": "Zorkman",
+                                    "task": "Call Zorkman",
+                                    "remind_at_iso": "2026-12-29T09:00:00+05:30",
+                                    "message_text": None,
+                                    "reply_text": "Reminder set!",
+                                    "needs_clarification": False,
+                                }
+                            )
+                        }
+                    }
+                ]
+            },
+        )
+
+    monkeypatch.setattr(httpx.AsyncClient, "post", fake_reminder)
+    resp = client.post(
+        "/api/intent",
+        json={"text": "Schedule a meeting tomorrow at 9 am", "language": "en-IN"},
+    )
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["created"] is None
+    assert body["needs_clarification"] is True
+    assert body["person_name"] is None
+    assert "Zorkman" in body["reply_text"]
+    assert "Mummy" in body["reply_text"]
+    assert client.get("/api/reminders").json() == []
+
+    # Case 2: Model returns send_message with unknown Hindi person_name="बबलूझक्स"
+    async def fake_msg(self, url, **kwargs):
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {
+                        "message": {
+                            "content": json.dumps(
+                                {
+                                    "intent": "send_message",
+                                    "person_name": "बबलूझक्स",
+                                    "task": None,
+                                    "remind_at_iso": None,
+                                    "message_text": "कल मिलूंगा",
+                                    "reply_text": "संदेश सेव कर दिया",
+                                    "needs_clarification": False,
+                                }
+                            )
+                        }
+                    }
+                ]
+            },
+        )
+
+    monkeypatch.setattr(httpx.AsyncClient, "post", fake_msg)
+    resp = client.post(
+        "/api/intent",
+        json={"text": "कल मिलूंगा", "language": "hi-IN"},
+    )
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["created"] is None
+    assert body["needs_clarification"] is True
+    assert "बबलूझक्स" in body["reply_text"]
+    assert client.get("/api/messages").json() == []
+
+
+def test_punctuation_only_input_replies_in_ui_language(monkeypatch, tmp_path):
+    assert resolve_reply_lang("...", "en-IN") == "en"
+    assert resolve_reply_lang("...", "mr-IN") == "mr"
+    assert resolve_reply_lang("...", "hi-IN") == "hi"
+    assert resolve_reply_lang("???", "en-IN") == "en"
+    assert resolve_reply_lang("12345", "mr-IN") == "mr"
+    assert is_vague_request("...")
+    assert is_vague_request("???")
+
+    client, _ = make_client(monkeypatch, tmp_path)
+    en_resp = client.post("/api/intent", json={"text": "...", "language": "en-IN"}).json()
+    assert en_resp["created"] is None
+    assert en_resp["needs_clarification"] is True
+    assert "clarify" in en_resp["reply_text"].lower()
+
+    mr_resp = client.post("/api/intent", json={"text": "...", "language": "mr-IN"}).json()
+    assert mr_resp["created"] is None
+    assert mr_resp["needs_clarification"] is True
+    assert "स्पष्ट" in mr_resp["reply_text"]
+
+    hi_resp = client.post("/api/intent", json={"text": "...", "language": "hi-IN"}).json()
+    assert hi_resp["created"] is None
+    assert hi_resp["needs_clarification"] is True
+    assert "स्पष्ट" in hi_resp["reply_text"] and "बताइए" in hi_resp["reply_text"]

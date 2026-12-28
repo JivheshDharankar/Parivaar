@@ -915,4 +915,50 @@ describe("Parivaar Day 4 — Clean demo seed & upcoming separation", () => {
     fireEvent.click(screen.getAllByRole("button", { name: /संदेश/ })[0]);
     expect(await screen.findByText(/संदेश लिखने के लिए पहले परिवार में किसी का नाम जोड़ें/)).toBeInTheDocument();
   });
+
+  it("shows localized inline duplicate family error immediately on add and edit", async () => {
+    installApi(seedState());
+    render(<App />);
+    await screen.findAllByText("मम्मी");
+
+    // Check English inline duplicate message
+    fireEvent.click(screen.getByRole("button", { name: "English" }));
+    fireEvent.click(screen.getAllByRole("button", { name: /Family/ })[0]);
+    const nameInput = await screen.findByLabelText(/Name/);
+    fireEvent.change(nameInput, { target: { value: "mummy" } });
+    expect(await screen.findByRole("alert")).toHaveTextContent(/mummy is already in your family list/i);
+
+    fireEvent.change(screen.getByLabelText(/Relation/), { target: { value: "Mother" } });
+    fireEvent.click(screen.getByRole("button", { name: /^Add$/ }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(/mummy is already in your family list/i);
+
+    // Check Marathi localization for duplicate family message
+    fireEvent.click(screen.getByRole("button", { name: "मराठी" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(/आधीपासून कुटुंबाच्या यादीत आहेत/);
+
+    // Check inline edit duplicate warning
+    fireEvent.click(screen.getByRole("button", { name: /बदला: बाबा/ }));
+    const editInput = screen.getByDisplayValue("Papa");
+    fireEvent.change(editInput, { target: { value: "Mummy" } });
+    expect(screen.getAllByRole("alert").some((el) => el.textContent?.includes("आधीपासून कुटुंबाच्या यादीत आहेत"))).toBe(true);
+  });
+
+  it("renders mic permission denied banner right below the orb status pill before the composer", async () => {
+    Object.defineProperty(navigator, "mediaDevices", {
+      configurable: true,
+      value: {
+        getUserMedia: vi.fn().mockRejectedValue(Object.assign(new Error("denied"), { name: "NotAllowedError" })),
+      },
+    });
+    installApi(seedState());
+    render(<App />);
+    await screen.findAllByText("मम्मी");
+
+    fireEvent.click(screen.getByRole("button", { name: /बोलने के लिए दबाएँ/ }));
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(/माइक की अनुमति बंद है/);
+    const composer = screen.getByLabelText(/बोलिए या लिखिए/);
+    // Error banner must appear strictly BEFORE the composer in DOM order
+    expect(alert.compareDocumentPosition(composer) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
 });

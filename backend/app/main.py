@@ -391,6 +391,14 @@ async def intent_action(payload: IntentRequest, request: Request) -> dict:
                 remind_at_iso = None
                 safe_person_name = None
                 reply_text = get_no_family_reply(lang_key)
+            # Post-model guard: if model named a person who is NOT in DB, never save under Everyone!
+            elif (result.person_name or "").strip() and matched is None:
+                needs_clarification = True
+                remind_at_iso = None
+                safe_person_name = None
+                reply_text = get_unknown_person_reply(
+                    lang_key, result.person_name.strip(), family_names
+                )
             elif not needs_clarification and remind_at_iso and raw_task:
                 try:
                     due_dt = datetime.fromisoformat(remind_at_iso)
@@ -452,25 +460,30 @@ async def intent_action(payload: IntentRequest, request: Request) -> dict:
                 reply_text = get_no_family_reply(lang_key)
             elif matched is None:
                 needs_clarification = True
-                names = ", ".join(family_names) if family_names else ""
-                if lang_key == "mr":
-                    reply_text = (
-                        f"हा संदेश कोणाला जतन करायचा आहे? कुटुंबात: {names}."
-                        if names
-                        else "हा संदेश कोणाला जतन करायचा आहे?"
-                    )
-                elif lang_key == "en":
-                    reply_text = (
-                        f"Who should I save this message for? Family members: {names}."
-                        if names
-                        else "Who should I save this message for?"
+                if (result.person_name or "").strip():
+                    reply_text = get_unknown_person_reply(
+                        lang_key, result.person_name.strip(), family_names
                     )
                 else:
-                    reply_text = (
-                        f"यह संदेश किसके लिए सेव करना है? परिवार में: {names}।"
-                        if names
-                        else "यह संदेश किसके लिए सेव करना है?"
-                    )
+                    names = ", ".join(family_names) if family_names else ""
+                    if lang_key == "mr":
+                        reply_text = (
+                            f"हा संदेश कोणाला जतन करायचा आहे? कुटुंबात: {names}."
+                            if names
+                            else "हा संदेश कोणाला जतन करायचा आहे?"
+                        )
+                    elif lang_key == "en":
+                        reply_text = (
+                            f"Who should I save this message for? Family members: {names}."
+                            if names
+                            else "Who should I save this message for?"
+                        )
+                    else:
+                        reply_text = (
+                            f"यह संदेश किसके लिए सेव करना है? परिवार में: {names}।"
+                            if names
+                            else "यह संदेश किसके लिए सेव करना है?"
+                        )
             elif not needs_clarification and (result.message_text or "").strip():
                 msg_body = result.message_text.strip()
                 msg_lang = _normalize_lang(resolve_reply_lang(msg_body, lang_key))

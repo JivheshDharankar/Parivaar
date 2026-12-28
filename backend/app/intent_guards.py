@@ -237,15 +237,55 @@ _ENGLISH_MARKERS = {
 
 _NON_PERSON_STOPWORDS = {
     "me", "myself", "us", "everyone", "all", "nobody", "someone", "him", "her",
-    "them", "you", "mujhe", "mujhko", "hum", "hume", "sabko", "koi", "kisi",
-    "mala", "amhala", "aaj", "kal", "parso", "parva", "udya", "today", "tomorrow",
-    "subah", "shaam", "raat", "morning", "evening", "night", "afternoon",
+    "them", "you", "my", "our", "your", "his", "their", "its",
+    "mujhe", "mujhko", "hum", "hume", "humko", "sab", "sabko", "sabhi", "koi", "kisi",
+    "kisko", "kis", "un", "unko", "in", "inko", "us", "usko", "is", "isko", "khud", "aap", "tum",
+    "mala", "tula", "tila", "tyala", "yala", "amhala", "tumhala", "tyanna", "yanna",
+    "saglanna", "saglyanna", "sarvanna", "kunala", "konala", "apnala", "aapnala", "itaranna",
+    "lokanna", "aaj", "kal", "parso", "parva", "udya", "today", "tomorrow", "yesterday",
+    "subah", "shaam", "raat", "dopahar", "morning", "evening", "night", "afternoon",
     "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday",
-    "this", "next", "please", "pls", "just", "ko", "to", "a", "an", "the",
+    "mon", "tue", "wed", "thu", "fri", "sat", "sun",
+    "jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec",
+    "january", "february", "march", "april", "june", "july", "august", "september",
+    "october", "november", "december",
+    "this", "next", "last", "please", "pls", "just", "ko", "to", "a", "an", "the",
+    "on", "at", "in", "of", "for", "about", "not", "no", "maybe", "later", "first",
+    "back", "again", "soon", "early", "once", "twice", "tonight", "now", "then", "up",
+    "over", "out", "off", "here", "there", "everybody", "anyone", "anybody", "family",
+    "parents", "home", "office", "doctor", "hospital", "police", "ambulance", "help",
+    "support", "service", "customer", "bank", "plumber", "electrician", "mechanic", "cab",
+    "taxi", "delivery", "store", "shop", "clinic", "pharmacy", "school", "college",
     "medicine", "dawai", "bill", "walk", "call", "yoga", "water", "chai", "tea",
-    "baad", "der", "thodi", "ek", "do", "teen", "that", "about", "for", "later",
-    "something", "nothing", "thing", "stuff", "kaam", "work", "time", "it",
+    "coffee", "milk", "food", "office", "home", "ghar", "school", "college", "market",
+    "station", "train", "bus", "flight", "doctor", "mandir", "temple", "hospital",
+    "baad", "der", "thodi", "ek", "do", "teen", "that", "something", "nothing",
+    "thing", "stuff", "kaam", "work", "time", "it", "din", "raat", "baje", "month", "week",
+    "मुझे", "तुझे", "उनको", "इनको", "उसको", "इसको", "हमको", "हम", "आप", "तुम", "मैं",
+    "सबको", "सभी", "किसी", "किसको", "खुद", "लोगों", "बच्चों", "दोस्तों",
+    "मला", "तुला", "तिला", "त्याला", "याला", "आम्हाला", "तुम्हाला", "त्यांना", "यांना",
+    "सगळ्यांना", "सर्वांना", "कुणाला", "कोणाला", "आपणाला", "इतरांना", "लोकांना",
     "बज", "बजे", "कल", "आज", "परसों", "परवा", "उद्या", "नंतर", "काम", "ते", "वो", "वह",
+    "सुबह", "शाम", "रात", "दोपहर", "सकाळ", "संध्याकाळ", "रात्री", "दुपार", "वेळ", "वेळेला",
+    "सोमवार", "मंगलवार", "मंगळवार", "बुधवार", "गुरुवार", "शुक्रवार", "शनिवार", "रविवार",
+    "डॉक्टर", "ऑफिस", "घर", "घराला", "गावाला", "शाळा", "शाळेला", "दुकान", "मंदिर",
+    "स्टेशन", "ट्रेन", "बस", "बाजार", "बिल", "दवाई", "खाना", "चाय", "चहा", "पानी", "पाणी",
+    "मन", "मनाला", "जीव", "जीवाला", "तबीयत", "मौसम", "बात", "चीज़", "चीज", "समय", "तारीख",
+    "महीने", "हफ्ते", "सप्ताह", "साल", "पैसे", "संदेश", "मैसेज", "रिमाइंडर", "आठवण",
+    "खबर", "जवाब", "फोन", "कॉल", "पुस्तक", "फिल्म", "गाना", "गाणे", "जन्मदिन", "मीटिंग",
+    "औषध", "औषधा", "औषधाला", "दवाईला", "याद", "बोल", "सांग",
+    "बोला", "खोला", "मिला", "निकला", "डाला", "पहला", "अगला", "पिछला", "अकेला",
+    "फैसला", "मामला", "ताला", "हिला", "खिला", "पिला", "बुला", "सुला", "रुला",
+    "वाला", "वाली", "वाले", "साला", "माला", "नाला", "काला", "थैला", "मेला", "खेला",
+    "कितना", "उतना", "इतना", "जितना", "अपना", "सपना", "पुराना", "खाना",
+    "अगले", "पिछले", "हर", "व्यक्ती", "व्यक्ति", "चला", "आला", "गेला", "केला", "दिला",
+    "झाला", "वाटला", "दिसला", "राहिला", "लागला", "सुटला", "म्हटला", "बोलला", "भेटला",
+    "घेतला", "निघाला", "पोहोचला", "संपला", "बदलला", "वाढला", "पडला", "खायला", "प्यायला",
+    "जायला", "यायला", "फिरायला", "झोपायला", "बघायला", "बोलायला", "ऐकायला", "वाचायला",
+    "घ्यायला", "द्यायला", "करायला", "लावायला", "सांगायला", "पाठवायला", "बसायला",
+    "उठायला", "चालायला", "थांबायला", "मिळायला", "राहायला", "लिहायला", "दुखायला",
+    "हसला", "रडला", "दिवसाला", "रात्रीला", "महिला", "मुला", "भाऊ",
+    "मना", "पायाला", "हाताला", "डोक्याला", "डोळ्याला", "घशाला", "पोटाला", "कानाला",
 }
 
 _CONFIRMATION_RE = re.compile(
@@ -379,7 +419,7 @@ def resolve_reply_lang(text: str, requested_language: str) -> str:
     req = (requested_language or "").strip().lower()
     req_key = "mr" if req.startswith("mr") else ("en" if req.startswith("en") else "hi")
 
-    if not raw:
+    if not raw or not re.search(r"[A-Za-z\u0900-\u097F]", raw):
         return req_key
 
     if _has_devanagari(raw):
@@ -602,7 +642,7 @@ def is_negated(text: str) -> bool:
 
 def is_vague_request(text: str) -> bool:
     t = (text or "").strip()
-    if not t:
+    if not t or not re.search(r"[A-Za-z\u0900-\u097F]", t):
         return True
     if not _VAGUE_RE.search(t):
         return False
@@ -662,6 +702,9 @@ def detect_unknown_person(text: str, members_or_names: list) -> str | None:
         stripped = _strip_postposition(low)
         if not low or low in _NON_PERSON_STOPWORDS or stripped in _NON_PERSON_STOPWORDS:
             return True
+        # Common Marathi infinitive verbs ending in ायला/यला (e.g. फिरायला, खायला, करायला)
+        if stripped.endswith("ायला") or low.endswith("ायला") or low.endswith("यला"):
+            return True
         if low in known_exact or stripped in known_exact:
             return True
         if low in known_seed_aliases or stripped in known_seed_aliases:
@@ -675,16 +718,35 @@ def detect_unknown_person(text: str, members_or_names: list) -> str | None:
         return False
 
     candidates: list[str] = []
+    # Highest-priority explicit recipient patterns across EN / HI / Hinglish / MR
     patterns = [
-        r"(?i:\b(?:tell|remind|message|text)\b)\s+([A-Z][a-z]{2,20})\b",
-        r"\b([A-Za-z]{2,20})\s+ko\s+(?:bolo|bol|batao|bata|yaad|message|msg|bhej|bhejo|send|call)\b",
-        r"([\u0900-\u097F]{2,20})\s+को\s+(?:बोलो|बताओ|बता|याद|संदेश|मैसेज|भेजो|कहना)",
-        r"([\u0900-\u097F]{2,20}?)(?:ंना|ला|ना)\s+(?:सांग|आठवण|मेसेज|संदेश|पाठव)",
+        # English: "tell Rajesh ...", "remind Rajesh ...", "call Zorvax ...", "message Rajesh ...", "send to Rajesh ..."
+        r"(?i:\b(?:tell|remind|message|text|call|email|send\s+to|write\s+to)\b)\s+([A-Za-z]{2,24})\b",
+        # Hinglish: "Rohan ko kal...", "Rajesh ko bolo..."
+        r"\b([A-Za-z]{2,24})\s+ko\b",
+        # Hindi Devanagari (or mixed Latin): "रोहनझक्स को कल...", "राजेश को बोलो..."
+        r"([\u0900-\u097F]{2,24}|[A-Za-z]{2,24})\s+को(?=\s|$|[.,!?।])",
+        # Marathi honorific: "रोहनझक्स यांना उद्या..."
+        r"([\u0900-\u097F]{2,24}|[A-Za-z]{2,24})\s+यांना(?=\s|$|[.,!?।])",
+        # Marathi dative with verb/next-word boundary: "अज्ञातझक्स व्यक्तीला उद्या...", "बाबांना सांग..."
+        # Bare "ना" only before Marathi action verbs so Hindi infinitives (लेना, देना, करना, दिलाना) never trigger.
+        r"([\u0900-\u097F]{2,24}?)(?:ंना|ला)(?=\s|$|[.,!?।])",
+        r"([\u0900-\u097F]{2,24}?)(?<!ं)ना(?=\s+(?:सांग|आठवण|मेसेज|संदेश|पाठव|कॉल))",
     ]
 
     for pat in patterns:
         for m in re.finditer(pat, text or ""):
+            full = m.group(0).strip().lower()
+            if full in _NON_PERSON_STOPWORDS:
+                continue
             name = m.group(1).strip()
+            # Filter out generic noun "व्यक्ती" after an adjective like "अज्ञातझक्स व्यक्तीला"
+            if name in ("व्यक्ती", "व्यक्ति"):
+                before = (text or "")[: m.start()].strip().split()
+                if before and re.search(r"[\u0900-\u097F]{2,}", before[-1]):
+                    name = f"{before[-1]} {name}"
+                else:
+                    continue
             if _is_known_token(name):
                 continue
             candidates.append(name)

@@ -134,6 +134,7 @@ const STRINGS = {
     noMatches: "कुछ नहीं मिला।",
     clear: "साफ़ करें",
     pastTimeWarn: "कृपया आने वाला समय चुनें। पुराना समय नहीं लग सकता।",
+    duplicateFamilyMsg: "पहले से परिवार की सूची में हैं।",
     familyEmptyTitle: "अभी परिवार का कोई सदस्य नहीं है",
     familyEmptySub: "कॉल सुझाव, संदेश और रिमाइंडर के लिए पहले अपनों का नाम जोड़ें।",
     addFamilyCta: "परिवार जोड़ें",
@@ -250,6 +251,7 @@ const STRINGS = {
     noMatches: "काही सापडले नाही.",
     clear: "साफ करा",
     pastTimeWarn: "कृपया पुढची वेळ निवडा. जुनी वेळ लावता येत नाही.",
+    duplicateFamilyMsg: "आधीपासून कुटुंबाच्या यादीत आहेत.",
     familyEmptyTitle: "अद्याप कुटुंबातील सदस्य जोडलेला नाही",
     familyEmptySub: "कॉल सल्ला, संदेश आणि रिमाइंडरसाठी आधी आपल्या माणसांचं नाव जोडा.",
     addFamilyCta: "कुटुंब जोडा",
@@ -366,6 +368,7 @@ const STRINGS = {
     noMatches: "No matching items.",
     clear: "Clear",
     pastTimeWarn: "Please choose a future date and time.",
+    duplicateFamilyMsg: "is already in your family list.",
     familyEmptyTitle: "No family members added yet",
     familyEmptySub: "Add your parents or family first to get call nudges, messages, and reminders.",
     addFamilyCta: "Add family member",
@@ -1688,6 +1691,19 @@ function HomeView(p: HomeProps) {
           )}
         </div>
 
+        {/* Show mic / error banner immediately right under the orb where user clicked */}
+        {p.phase === "error" && (
+          <div className="w-full max-w-3xl">
+            <ErrorCard
+              error={p.error}
+              errorTitle={p.errorTitle}
+              errorSub={p.errorSub}
+              retryLabel={t.retry}
+              clearError={p.clearError}
+            />
+          </div>
+        )}
+
         {/* Composer */}
         <form
           className="rise-in glass-strong mt-5 flex w-full max-w-3xl items-center gap-2 rounded-[2rem] p-2 shadow-card transition focus-within:border-amber-glow/50 focus-within:ring-2 focus-within:ring-amber-glow/40 sm:p-2.5"
@@ -1746,16 +1762,6 @@ function HomeView(p: HomeProps) {
           </ul>
         </div>
       </section>
-
-      {p.phase === "error" && (
-        <ErrorCard
-          error={p.error}
-          errorTitle={p.errorTitle}
-          errorSub={p.errorSub}
-          retryLabel={t.retry}
-          clearError={p.clearError}
-        />
-      )}
 
       {/* Conversation */}
       {p.transcript && p.phase !== "error" && (
@@ -3041,19 +3047,25 @@ function FamilyView({
 
   async function saveEdit(e: React.FormEvent, m: FamilyMember) {
     e.preventDefault();
-    if (!editName.trim() || !editRelation.trim() || saving) return;
+    const clean = editName.trim();
+    if (!clean || !editRelation.trim() || saving) return;
+    if (family.some((x) => x.id !== m.id && x.name.trim().toLowerCase() === clean.toLowerCase())) {
+      setEditError(`${clean} ${t.duplicateFamilyMsg}`);
+      return;
+    }
     setSaving(true);
     setEditError(null);
     try {
       const updated = await updateFamilyMember(m.id, {
-        name: editName.trim(),
+        name: clean,
         relation: editRelation.trim(),
         language: editLang,
       });
       setFamily((prev) => prev.map((x) => (x.id === updated.id ? updated : x)));
       setEditingId(null);
     } catch (err) {
-      setEditError(err instanceof Error ? err.message : t.errorTitle);
+      const isDup = err instanceof ApiError && err.code === "duplicate_family_member";
+      setEditError(isDup ? `${clean} ${t.duplicateFamilyMsg}` : err instanceof Error ? err.message : t.errorTitle);
     } finally {
       setSaving(false);
     }
@@ -3061,12 +3073,17 @@ function FamilyView({
 
   async function add(e: React.FormEvent) {
     e.preventDefault();
-    if (!name.trim() || !relation.trim() || saving) return;
+    const clean = name.trim();
+    if (!clean || !relation.trim() || saving) return;
+    if (family.some((x) => x.name.trim().toLowerCase() === clean.toLowerCase())) {
+      setFormError(`${clean} ${t.duplicateFamilyMsg}`);
+      return;
+    }
     setSaving(true);
     setFormError(null);
     try {
       const created = await createFamilyMember({
-        name: name.trim(),
+        name: clean,
         relation: relation.trim(),
         language: memberLang,
       });
@@ -3074,7 +3091,8 @@ function FamilyView({
       setName("");
       setRelation("");
     } catch (err) {
-      setFormError(err instanceof Error ? err.message : t.errorTitle);
+      const isDup = err instanceof ApiError && err.code === "duplicate_family_member";
+      setFormError(isDup ? `${clean} ${t.duplicateFamilyMsg}` : err instanceof Error ? err.message : t.errorTitle);
     } finally {
       setSaving(false);
     }
@@ -3089,6 +3107,22 @@ function FamilyView({
       onError(err);
     }
   }
+
+  const isDupAdd = Boolean(
+    name.trim() &&
+      family.some((x) => x.name.trim().toLowerCase() === name.trim().toLowerCase()),
+  );
+  const liveDupAddMsg = isDupAdd ? `${name.trim()} ${t.duplicateFamilyMsg}` : null;
+  const isDupEdit = Boolean(
+    editingId !== null &&
+      editName.trim() &&
+      family.some(
+        (x) =>
+          x.id !== editingId &&
+          x.name.trim().toLowerCase() === editName.trim().toLowerCase(),
+      ),
+  );
+  const liveDupEditMsg = isDupEdit ? `${editName.trim()} ${t.duplicateFamilyMsg}` : null;
 
   return (
     <section aria-label={t.familyCircle} className="rise-in mx-auto max-w-3xl">
@@ -3123,7 +3157,10 @@ function FamilyView({
                     <input
                       type="text"
                       value={editName}
-                      onChange={(e) => setEditName(e.target.value)}
+                      onChange={(e) => {
+                        setEditName(e.target.value);
+                        if (editError) setEditError(null);
+                      }}
                       aria-label={t.memberName}
                       className={inputCls}
                       required
@@ -3146,8 +3183,8 @@ function FamilyView({
                       <option value="mr-IN">मराठी</option>
                       <option value="en-IN">English</option>
                     </select>
-                    {editError && (
-                      <p role="alert" className="text-sm font-semibold text-amber-glow">{editError}</p>
+                    {(liveDupEditMsg || editError) && (
+                      <p role="alert" className="text-sm font-semibold text-amber-glow">{liveDupEditMsg || editError}</p>
                     )}
                     <div className="flex flex-wrap justify-end gap-2">
                       <button
@@ -3274,7 +3311,10 @@ function FamilyView({
               id="member-name"
               type="text"
               value={name}
-              onChange={(e) => setName(e.target.value)}
+              onChange={(e) => {
+                setName(e.target.value);
+                if (formError) setFormError(null);
+              }}
               placeholder={t.memberNamePh}
               className={inputCls}
               required
@@ -3306,9 +3346,9 @@ function FamilyView({
             </select>
           </div>
         </div>
-        {formError && (
+        {(liveDupAddMsg || formError) && (
           <p role="alert" className="mt-4 rounded-2xl border border-amber-glow/35 bg-amber-glow/10 px-4 py-2.5 text-base font-medium text-amber-glow">
-            {formError}
+            {liveDupAddMsg || formError}
           </p>
         )}
         <button type="submit" disabled={saving || !name.trim() || !relation.trim()} className={`${primaryBtn} mt-5`}>
