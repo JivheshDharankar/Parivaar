@@ -18,6 +18,8 @@ import {
   transcribeAudio,
   translateMessage,
   translateText,
+  updateFamilyMember,
+  updateReminder,
   type FamilyMember,
   type FamilyMessage,
   type Reminder,
@@ -25,11 +27,69 @@ import {
 
 type Phase = "idle" | "recording" | "thinking" | "done" | "error";
 type UiLang = "hi" | "mr" | "en";
-type ErrorKind = "mic" | "setup" | "generic";
+type ErrorKind = "mic" | "mic_denied" | "setup" | "generic";
 type SectionId = "home" | "reminders" | "messages" | "family";
 interface AppError {
   kind: ErrorKind;
   detail?: string;
+}
+
+const VALID_SECTIONS: SectionId[] = ["home", "reminders", "messages", "family"];
+const STORAGE_KEYS = {
+  lang: "parivaar_lang",
+  view: "parivaar_view",
+  homeDraft: "parivaar_draft_home",
+  msgDraft: "parivaar_draft_msg",
+  bridgeDraft: "parivaar_draft_bridge",
+} as const;
+
+function readStorage(key: string): string {
+  try {
+    return window.localStorage.getItem(key) ?? "";
+  } catch {
+    return "";
+  }
+}
+
+function writeStorage(key: string, value: string): void {
+  try {
+    if (value) {
+      window.localStorage.setItem(key, value);
+    } else {
+      window.localStorage.removeItem(key);
+    }
+  } catch {
+    // Ignore storage quota/privacy failures
+  }
+}
+
+function parseHashRoute(): { view: SectionId; notFound: boolean } {
+  if (typeof window === "undefined") return { view: "home", notFound: false };
+  const raw = window.location.hash.replace(/^#\/?/, "").split("?")[0].trim().toLowerCase();
+  if (!raw) {
+    const saved = readStorage(STORAGE_KEYS.view);
+    if (VALID_SECTIONS.includes(saved as SectionId)) {
+      return { view: saved as SectionId, notFound: false };
+    }
+    return { view: "home", notFound: false };
+  }
+  if (VALID_SECTIONS.includes(raw as SectionId)) {
+    return { view: raw as SectionId, notFound: false };
+  }
+  return { view: "home", notFound: true };
+}
+
+function toDatetimeLocalValue(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return defaultDueValue();
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+function langBadgeLabel(code: string): string {
+  if (code.startsWith("mr")) return "मराठी";
+  if (code.startsWith("en")) return "English";
+  return "हिन्दी";
 }
 
 const LANG_CODE: Record<UiLang, string> = { hi: "hi-IN", mr: "mr-IN", en: "en-IN" };
@@ -65,6 +125,22 @@ const STRINGS = {
     clarifyBadge: "थोड़ी और जानकारी चाहिए",
     mockBadge: "डेमो मोड — लाइव आवाज़ के लिए Sarvam API key जोड़ें",
     micError: "माइक नहीं मिला। कृपया माइक की अनुमति दें और फिर कोशिश करें।",
+    micDenied: "माइक की अनुमति बंद है। ब्राउज़र सेटिंग में माइक चालू करें और फिर कोशिश करें।",
+    stopRecording: "रोकें",
+    edit: "बदलें",
+    save: "सहेजें",
+    searchRemindersPh: "रिमाइंडर खोजें…",
+    searchMessagesPh: "संदेश खोजें…",
+    noMatches: "कुछ नहीं मिला।",
+    clear: "साफ़ करें",
+    pastTimeWarn: "कृपया आने वाला समय चुनें। पुराना समय नहीं लग सकता।",
+    familyEmptyTitle: "अभी परिवार का कोई सदस्य नहीं है",
+    familyEmptySub: "कॉल सुझाव, संदेश और रिमाइंडर के लिए पहले अपनों का नाम जोड़ें।",
+    addFamilyCta: "परिवार जोड़ें",
+    noFamilyMessages: "संदेश लिखने के लिए पहले परिवार में किसी का नाम जोड़ें।",
+    notFoundTitle: "यह पेज नहीं मिला",
+    notFoundSub: "शायद पता गलत है। चलिए वापस घर चलते हैं।",
+    goHome: "घर वापस जाएँ",
     errorTitle: "कुछ गड़बड़ हो गई",
     errorSub: "कोई बात नहीं — एक बार फिर कोशिश करें।",
     setupTitle: "अभी सेटअप बाकी है",
@@ -165,6 +241,22 @@ const STRINGS = {
     clarifyBadge: "थोडी अधिक माहिती हवी आहे",
     mockBadge: "डेमो मोड — लाइव्ह आवाजासाठी Sarvam API key जोडा",
     micError: "माइक मिळाला नाही. कृपया माइकची परवानगी द्या आणि पुन्हा प्रयत्न करा.",
+    micDenied: "माइकची परवानगी बंद आहे. ब्राउझर सेटिंगमध्ये माइक सुरू करा आणि पुन्हा प्रयत्न करा.",
+    stopRecording: "थांबवा",
+    edit: "बदला",
+    save: "जतन करा",
+    searchRemindersPh: "रिमाइंडर शोधा…",
+    searchMessagesPh: "संदेश शोधा…",
+    noMatches: "काही सापडले नाही.",
+    clear: "साफ करा",
+    pastTimeWarn: "कृपया पुढची वेळ निवडा. जुनी वेळ लावता येत नाही.",
+    familyEmptyTitle: "अद्याप कुटुंबातील सदस्य जोडलेला नाही",
+    familyEmptySub: "कॉल सल्ला, संदेश आणि रिमाइंडरसाठी आधी आपल्या माणसांचं नाव जोडा.",
+    addFamilyCta: "कुटुंब जोडा",
+    noFamilyMessages: "संदेश लिहिण्यासाठी आधी कुटुंबात कोणाचं तरी नाव जोडा.",
+    notFoundTitle: "हे पान सापडले नाही",
+    notFoundSub: "कदाचित पत्ता चुकला आहे. चला परत घरी जाऊया.",
+    goHome: "घरी परत जा",
     errorTitle: "काहीतरी चुकलं",
     errorSub: "काही हरकत नाही — पुन्हा एकदा प्रयत्न करा.",
     setupTitle: "सेटअप अजून बाकी आहे",
@@ -265,6 +357,22 @@ const STRINGS = {
     clarifyBadge: "Need a bit more info",
     mockBadge: "Demo mode — add a Sarvam API key for live voice",
     micError: "Microphone not available. Please allow microphone access and try again.",
+    micDenied: "Microphone permission was denied. Allow mic access in your browser settings and try again.",
+    stopRecording: "Stop",
+    edit: "Edit",
+    save: "Save",
+    searchRemindersPh: "Search reminders…",
+    searchMessagesPh: "Search messages…",
+    noMatches: "No matching items.",
+    clear: "Clear",
+    pastTimeWarn: "Please choose a future date and time.",
+    familyEmptyTitle: "No family members added yet",
+    familyEmptySub: "Add your parents or family first to get call nudges, messages, and reminders.",
+    addFamilyCta: "Add family member",
+    noFamilyMessages: "Add a family member first to start saving messages.",
+    notFoundTitle: "Page not found",
+    notFoundSub: "That link doesn't exist in Parivaar. Let's head back home.",
+    goHome: "Go home",
     errorTitle: "Something went wrong",
     errorSub: "No worries — please try once more.",
     setupTitle: "Setup is almost done",
@@ -631,8 +739,13 @@ const NAV_IDS: SectionId[] = ["home", "reminders", "messages", "family"];
 /* --------------------------------- App --------------------------------- */
 
 export default function App() {
-  const [uiLang, setUiLang] = useState<UiLang>("hi");
-  const [view, setView] = useState<SectionId>("home");
+  const [uiLang, setUiLang] = useState<UiLang>(() => {
+    const saved = readStorage(STORAGE_KEYS.lang);
+    return saved === "mr" || saved === "en" || saved === "hi" ? saved : "hi";
+  });
+  const initialRoute = useMemo(() => parseHashRoute(), []);
+  const [view, setView] = useState<SectionId>(initialRoute.view);
+  const [notFound, setNotFound] = useState(initialRoute.notFound);
   const [phase, setPhase] = useState<Phase>("idle");
   const [transcript, setTranscript] = useState("");
   const [replyText, setReplyText] = useState("");
@@ -644,7 +757,7 @@ export default function App() {
   const [language, setLanguage] = useState("hi-IN");
   const [error, setError] = useState<AppError | null>(null);
   const [mock, setMock] = useState(false);
-  const [composer, setComposer] = useState("");
+  const [composer, setComposer] = useState(() => readStorage(STORAGE_KEYS.homeDraft));
 
   const [family, setFamily] = useState<FamilyMember[]>([]);
   const [reminders, setReminders] = useState<Reminder[]>([]);
@@ -743,12 +856,35 @@ export default function App() {
     return { kind: "generic", detail };
   }
 
+  useEffect(() => {
+    writeStorage(STORAGE_KEYS.lang, uiLang);
+  }, [uiLang]);
+
+  useEffect(() => {
+    writeStorage(STORAGE_KEYS.homeDraft, composer);
+  }, [composer]);
+
+  useEffect(() => {
+    function onHashChange() {
+      const next = parseHashRoute();
+      setView(next.view);
+      setNotFound(next.notFound);
+    }
+    window.addEventListener("hashchange", onHashChange);
+    return () => window.removeEventListener("hashchange", onHashChange);
+  }, []);
+
   function goToView(id: SectionId) {
     setView(id);
+    setNotFound(false);
+    writeStorage(STORAGE_KEYS.view, id);
     if (typeof window !== "undefined") {
+      const targetHash = `#/${id}`;
+      if (window.location.hash !== targetHash) {
+        window.location.hash = targetHash;
+      }
       window.scrollTo({ top: 0 });
     }
-    if (typeof window !== "undefined") window.scrollTo({ top: 0, behavior: "smooth" });
   }
 
   function openThread(personId: number) {
@@ -808,6 +944,7 @@ export default function App() {
     setPhase("thinking");
     try {
       const result = await transcribeAudio(blob);
+      setComposer(result.transcript);
       await processUtterance(
         result.transcript,
         result.language_code,
@@ -841,8 +978,10 @@ export default function App() {
       recorderRef.current = recorder;
       recorder.start();
       setPhase("recording");
-    } catch {
-      setError({ kind: "mic" });
+    } catch (err) {
+      const name = (err as { name?: string } | null)?.name ?? "";
+      const denied = name === "NotAllowedError" || name === "PermissionDeniedError";
+      setError({ kind: denied ? "mic_denied" : "mic" });
       setPhase("error");
     }
   }
@@ -886,7 +1025,13 @@ export default function App() {
   }
 
   const errorTitle =
-    error?.kind === "setup" ? t.setupTitle : error?.kind === "mic" ? t.micError : t.errorTitle;
+    error?.kind === "setup"
+      ? t.setupTitle
+      : error?.kind === "mic_denied"
+        ? t.micDenied
+        : error?.kind === "mic"
+          ? t.micError
+          : t.errorTitle;
   const errorSub =
     error?.kind === "setup" ? t.setupSub : error?.kind === "generic" ? t.errorSub : null;
 
@@ -1054,7 +1199,7 @@ export default function App() {
             </div>
           </header>
 
-          <main className="mx-auto w-full max-w-5xl px-4 pb-32 pt-8 sm:px-6 sm:pt-10 lg:pb-16 lg:pt-12">
+          <main className="mx-auto w-full max-w-5xl px-4 pb-44 pt-8 sm:px-6 sm:pt-10 lg:pb-24 lg:pt-12">
             {loadError && (
               <div role="alert" className="glass mx-auto mb-8 flex max-w-3xl flex-wrap items-center gap-4 rounded-3xl p-5 shadow-card">
                 <AlertIcon className="h-7 w-7 shrink-0 text-amber-glow" />
@@ -1069,6 +1214,24 @@ export default function App() {
               </div>
             )}
 
+            {notFound ? (
+              <section
+                aria-label={t.notFoundTitle}
+                className="glass mx-auto max-w-xl rounded-3xl p-8 text-center shadow-card"
+              >
+                <AlertIcon className="mx-auto h-10 w-10 text-amber-glow" />
+                <h1 className="mt-4 text-3xl font-extrabold text-white">{t.notFoundTitle}</h1>
+                <p className="mt-2 text-lg text-ink-soft">{t.notFoundSub}</p>
+                <button
+                  type="button"
+                  onClick={() => goToView("home")}
+                  className="mt-6 min-h-12 rounded-full bg-white px-7 text-lg font-bold text-night transition hover:bg-amber-glow active:scale-95"
+                >
+                  {t.goHome}
+                </button>
+              </section>
+            ) : (
+              <>
             {view === "home" && (
               <HomeView
                 t={t}
@@ -1163,6 +1326,8 @@ export default function App() {
                 }}
               />
             )}
+              </>
+            )}
 
             <footer className="mt-12 border-t border-line pt-6">
               <p className="text-center text-sm font-medium text-ink-muted">{t.footer}</p>
@@ -1252,6 +1417,14 @@ type T = (typeof STRINGS)[UiLang];
 
 /* ------------------------------- shared bits ------------------------------- */
 
+function EditIcon({ className = "h-5 w-5" }: IconProps) {
+  return (
+    <svg {...base} className={className}>
+      <path d="M12 20h9" />
+      <path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z" />
+    </svg>
+  );
+}
 function TrashIcon({ className = "h-5 w-5" }: IconProps) {
   return (
     <svg {...base} className={className}>
@@ -1493,17 +1666,27 @@ function HomeView(p: HomeProps) {
         </p>
 
         {/* Status pill sits under the greeting, not floating above it */}
-        <p
-          aria-live="polite"
-          className="rise-in glass mt-4 inline-flex min-h-11 items-center gap-2.5 rounded-full px-5 text-base font-bold text-amber-glow sm:text-lg"
-          style={{ animationDelay: "0.23s" }}
-        >
-          <span
-            aria-hidden
-            className={`h-2.5 w-2.5 rounded-full ${p.recording ? "animate-pulse bg-rose-400" : "bg-pine"}`}
-          />
-          {p.statusText}
-        </p>
+        <div className="rise-in mt-4 flex flex-wrap items-center justify-center gap-2.5" style={{ animationDelay: "0.23s" }}>
+          <p
+            aria-live="polite"
+            className="glass inline-flex min-h-11 items-center gap-2.5 rounded-full px-5 text-base font-bold text-amber-glow sm:text-lg"
+          >
+            <span
+              aria-hidden
+              className={`h-2.5 w-2.5 rounded-full ${p.recording ? "animate-pulse bg-rose-400" : "bg-pine"}`}
+            />
+            {p.statusText}
+          </p>
+          {p.recording && (
+            <button
+              type="button"
+              onClick={() => void p.toggleRecording()}
+              className="inline-flex min-h-11 items-center gap-2 rounded-full bg-rose-500 px-5 text-base font-bold text-white shadow-lg shadow-rose-500/30 transition hover:bg-rose-400 active:scale-95"
+            >
+              {t.stopRecording}
+            </button>
+          )}
+        </div>
 
         {/* Composer */}
         <form
@@ -1580,7 +1763,7 @@ function HomeView(p: HomeProps) {
           <div className="flex justify-end">
             <div className="max-w-[88%] rounded-3xl rounded-br-lg bg-gradient-to-br from-saffron to-rose-500 px-5 py-4 text-white shadow-lg">
               <p className={`text-white/85 ${eyebrowCls(uiLang)}`}>{t.youSaid}</p>
-              <p className="mt-1 text-2xl font-semibold leading-snug">{p.transcript}</p>
+              <p className="mt-1 break-words text-2xl font-semibold leading-snug [overflow-wrap:anywhere]">{p.transcript}</p>
             </div>
           </div>
           <div className="mt-4 flex items-end gap-3">
@@ -1614,7 +1797,7 @@ function HomeView(p: HomeProps) {
                       {t.clarifyBadge}
                     </p>
                   )}
-                  <p className="mt-1.5 text-xl leading-snug text-white">
+                  <p className="mt-1.5 break-words text-xl leading-snug text-white [overflow-wrap:anywhere]">
                     {p.replyText || t.replyText}
                   </p>
                   <button
@@ -1638,7 +1821,25 @@ function HomeView(p: HomeProps) {
         </section>
       )}
 
-      {/* ----- AI Insight nudge (real data) ----- */}
+      {/* ----- AI Insight nudge (or warm empty-family card) ----- */}
+      {!p.loading && !p.loadError && !p.insightMember && (
+        <section
+          aria-label={t.familyEmptyTitle}
+          className="rise-in glass mx-auto mt-10 max-w-3xl rounded-3xl p-7 text-center shadow-card"
+        >
+          <UsersIcon className="mx-auto h-8 w-8 text-amber-glow" />
+          <p className="mt-3 text-2xl font-extrabold text-white">{t.familyEmptyTitle}</p>
+          <p className="mx-auto mt-1.5 max-w-lg text-base text-ink-soft">{t.familyEmptySub}</p>
+          <button
+            type="button"
+            onClick={() => p.goToView("family")}
+            className="mt-5 inline-flex min-h-12 items-center gap-2 rounded-full bg-white px-6 text-base font-bold text-night transition hover:bg-amber-glow active:scale-95"
+          >
+            <PlusIcon className="h-5 w-5" />
+            {t.addFamilyCta}
+          </button>
+        </section>
+      )}
       {p.insightMember && (
         <section
           aria-label={t.insightLabel}
@@ -1758,7 +1959,7 @@ function HomeView(p: HomeProps) {
                       <p className="truncate text-lg font-bold leading-snug text-white">{r.title}</p>
                       <p className="mt-0.5 truncate text-base text-ink-muted">
                         {formatDue(r.due_at, uiLang)}
-                        {person ? ` · ${displayName(person, uiLang)}` : ""}
+                        {person ? ` · ${displayName(person, uiLang)}` : ` · ${t.everyone}`}
                       </p>
                     </li>
                   );
@@ -1810,7 +2011,7 @@ function HomeView(p: HomeProps) {
                         onClick={() => p.openThread(m.person_id)}
                         className="-mx-2 w-[calc(100%+1rem)] min-w-0 rounded-xl px-2 py-3 text-left transition hover:bg-white/[0.06] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-pine"
                       >
-                        <p className="truncate text-lg font-bold leading-snug text-white">{m.body}</p>
+                        <p className="truncate break-words text-lg font-bold leading-snug text-white [overflow-wrap:anywhere]">{m.body}</p>
                         <p className="mt-0.5 truncate text-base text-ink-muted">
                           {person ? displayName(person, uiLang) : ""} · {formatDue(m.created_at, uiLang)}
                         </p>
@@ -1871,31 +2072,87 @@ function RemindersView({
   const [personId, setPersonId] = useState<string>("");
   const [due, setDue] = useState(defaultDueValue());
   const [saving, setSaving] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<number | null>(null);
+  const [editingId, setEditingId] = useState<number | null>(null);
+  const [editTitle, setEditTitle] = useState("");
+  const [editPersonId, setEditPersonId] = useState<string>("");
+  const [editDue, setEditDue] = useState("");
+  const [editError, setEditError] = useState<string | null>(null);
+  const [search, setSearch] = useState("");
+
+  const q = search.trim().toLowerCase();
+  const matchesFilter = (r: Reminder) => {
+    if (!q) return true;
+    const person = memberById(r.person_id);
+    const pName = person ? `${person.name} ${displayName(person, uiLang)}`.toLowerCase() : "";
+    return r.title.toLowerCase().includes(q) || pName.includes(q);
+  };
 
   const nowMs = Date.now();
   const upcomingList = reminders
-    .filter((r) => !r.done && +new Date(r.due_at) >= nowMs)
+    .filter((r) => !r.done && +new Date(r.due_at) >= nowMs && matchesFilter(r))
     .sort((a, b) => +new Date(a.due_at) - +new Date(b.due_at));
   const pastOrDoneList = reminders
-    .filter((r) => r.done || +new Date(r.due_at) < nowMs)
+    .filter((r) => (r.done || +new Date(r.due_at) < nowMs) && matchesFilter(r))
     .sort((a, b) => Number(a.done) - Number(b.done) || +new Date(b.due_at) - +new Date(a.due_at));
+
+  function startEdit(r: Reminder) {
+    setEditingId(r.id);
+    setEditTitle(r.title);
+    setEditPersonId(r.person_id !== null ? String(r.person_id) : "");
+    setEditDue(toDatetimeLocalValue(r.due_at));
+    setEditError(null);
+    setConfirmDeleteId(null);
+  }
+
+  async function saveEdit(e: React.FormEvent, r: Reminder) {
+    e.preventDefault();
+    const clean = editTitle.trim();
+    if (!clean || !editDue) return;
+    const dueDate = new Date(editDue);
+    if (Number.isNaN(dueDate.getTime()) || dueDate.getTime() <= Date.now()) {
+      setEditError(t.pastTimeWarn);
+      return;
+    }
+    setSaving(true);
+    setEditError(null);
+    try {
+      const updated = await updateReminder(r.id, {
+        title: clean,
+        person_id: editPersonId ? Number(editPersonId) : null,
+        due_at: dueDate.toISOString(),
+      });
+      setReminders((prev) => prev.map((x) => (x.id === updated.id ? updated : x)));
+      setEditingId(null);
+    } catch (err) {
+      setEditError(err instanceof Error ? err.message : t.errorTitle);
+    } finally {
+      setSaving(false);
+    }
+  }
 
   async function add(e: React.FormEvent) {
     e.preventDefault();
     if (!title.trim() || !due || saving) return;
+    const dueDate = new Date(due);
+    if (Number.isNaN(dueDate.getTime()) || dueDate.getTime() <= Date.now()) {
+      setFormError(t.pastTimeWarn);
+      return;
+    }
     setSaving(true);
+    setFormError(null);
     try {
       const created = await createReminder({
         title: title.trim(),
         person_id: personId ? Number(personId) : null,
-        due_at: new Date(due).toISOString(),
+        due_at: dueDate.toISOString(),
       });
       setReminders((prev) => [...prev, created]);
       setTitle("");
       setDue(defaultDueValue());
     } catch (err) {
-      onError(err);
+      setFormError(err instanceof Error ? err.message : t.errorTitle);
     } finally {
       setSaving(false);
     }
@@ -1975,16 +2232,47 @@ function RemindersView({
             />
           </div>
         </div>
+        {formError && (
+          <p role="alert" className="mt-4 rounded-2xl border border-amber-glow/35 bg-amber-glow/10 px-4 py-2.5 text-base font-medium text-amber-glow">
+            {formError}
+          </p>
+        )}
         <button type="submit" disabled={saving || !title.trim()} className={`${primaryBtn} mt-5`}>
           <PlusIcon />
           {t.add}
         </button>
       </form>
 
+      {!loading && reminders.length > 0 && (
+        <div className="mt-6 flex items-center gap-2">
+          <input
+            type="search"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder={t.searchRemindersPh}
+            aria-label={t.searchRemindersPh}
+            className={inputCls}
+          />
+          {search && (
+            <button
+              type="button"
+              onClick={() => setSearch("")}
+              className="glass min-h-12 shrink-0 rounded-full px-4 text-sm font-bold text-white hover:bg-white/15"
+            >
+              {t.clear}
+            </button>
+          )}
+        </div>
+      )}
+
       {loading ? (
         <CardSkeleton label={t.loading} rows={3} />
       ) : upcomingList.length === 0 && pastOrDoneList.length === 0 ? (
-        <EmptyState icon={<BellIcon className="h-7 w-7" />} title={t.remindersEmpty} sub={t.remindersEmptySub} tone="amber" />
+        q ? (
+          <p className="glass mt-6 rounded-3xl p-8 text-center text-lg text-ink-muted">{t.noMatches}</p>
+        ) : (
+          <EmptyState icon={<BellIcon className="h-7 w-7" />} title={t.remindersEmpty} sub={t.remindersEmptySub} tone="amber" />
+        )
       ) : (
         <div className="mt-6 flex flex-col gap-6">
           <div>
@@ -2002,50 +2290,121 @@ function RemindersView({
                       key={r.id}
                       className="glass flex flex-wrap items-center gap-4 rounded-3xl px-5 py-4 shadow-card transition sm:flex-nowrap"
                     >
-                      <button
-                        type="button"
-                        role="checkbox"
-                        aria-checked={r.done}
-                        aria-label={`${t.markDone}: ${r.title}`}
-                        onClick={() => void toggle(r)}
-                        className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full border-2 border-white/30 text-transparent transition hover:border-amber-glow active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-glow"
-                      >
-                        <CheckIcon className="h-6 w-6" />
-                      </button>
-                      <div className="min-w-0 flex-1">
-                        <p className="text-xl font-bold leading-snug text-white">{r.title}</p>
-                        <p className="mt-0.5 text-base text-ink-muted">
-                          {formatDue(r.due_at, uiLang)}
-                          {person ? ` · ${displayName(person, uiLang)}` : ` · ${t.everyone}`}
-                        </p>
-                      </div>
-                      {confirmDeleteId === r.id ? (
-                        <div className="flex w-full shrink-0 flex-wrap items-center justify-end gap-2 sm:w-auto">
-                          <span className="text-sm font-semibold text-rose-200">{t.confirmRemove}</span>
-                          <button
-                            type="button"
-                            onClick={() => setConfirmDeleteId(null)}
-                            className="min-h-11 rounded-full bg-white/10 px-3.5 text-sm font-bold text-white hover:bg-white/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-glow"
-                          >
-                            {t.cancel}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => void remove(r)}
-                            className="min-h-11 rounded-full bg-rose-500 px-3.5 text-sm font-bold text-white hover:bg-rose-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-300"
-                          >
-                            {t.delete}
-                          </button>
-                        </div>
+                      {editingId === r.id ? (
+                        <form onSubmit={(e) => void saveEdit(e, r)} className="w-full space-y-3">
+                          <input
+                            type="text"
+                            value={editTitle}
+                            onChange={(e) => setEditTitle(e.target.value)}
+                            aria-label={t.reminderTitle}
+                            className={inputCls}
+                            required
+                          />
+                          <div className="grid gap-3 sm:grid-cols-2">
+                            <select
+                              value={editPersonId}
+                              onChange={(e) => setEditPersonId(e.target.value)}
+                              aria-label={t.forWhom}
+                              className={selectCls}
+                            >
+                              <option value="">{t.everyone}</option>
+                              {family.map((m) => (
+                                <option key={m.id} value={m.id}>
+                                  {displayName(m, uiLang)}
+                                </option>
+                              ))}
+                            </select>
+                            <input
+                              type="datetime-local"
+                              value={editDue}
+                              onChange={(e) => setEditDue(e.target.value)}
+                              aria-label={t.when}
+                              className={inputCls}
+                              required
+                            />
+                          </div>
+                          {editError && (
+                            <p role="alert" className="text-sm font-semibold text-amber-glow">{editError}</p>
+                          )}
+                          <div className="flex flex-wrap justify-end gap-2">
+                            <button
+                              type="button"
+                              onClick={() => setEditingId(null)}
+                              className="min-h-11 rounded-full bg-white/10 px-4 text-sm font-bold text-white hover:bg-white/20"
+                            >
+                              {t.cancel}
+                            </button>
+                            <button
+                              type="submit"
+                              disabled={saving || !editTitle.trim()}
+                              className="min-h-11 rounded-full bg-white px-5 text-sm font-bold text-night hover:bg-amber-glow disabled:opacity-50"
+                            >
+                              {t.save}
+                            </button>
+                          </div>
+                        </form>
                       ) : (
-                        <button
-                          type="button"
-                          aria-label={`${t.delete}: ${r.title}`}
-                          onClick={() => setConfirmDeleteId(r.id)}
-                          className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full text-white/60 transition hover:bg-rose-500/15 hover:text-rose-300 active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-400"
-                        >
-                          <TrashIcon />
-                        </button>
+                        <>
+                          <button
+                            type="button"
+                            role="checkbox"
+                            aria-checked={r.done}
+                            aria-label={`${t.markDone}: ${r.title}`}
+                            onClick={() => void toggle(r)}
+                            className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full border-2 border-white/30 text-transparent transition hover:border-amber-glow active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-glow"
+                          >
+                            <CheckIcon className="h-6 w-6" />
+                          </button>
+                          <div className="min-w-0 flex-1">
+                            <p className="break-words text-xl font-bold leading-snug text-white [overflow-wrap:anywhere]">{r.title}</p>
+                            <p className="mt-0.5 text-base text-ink-muted">
+                              {formatDue(r.due_at, uiLang)}
+                              {person ? ` · ${displayName(person, uiLang)}` : ` · ${t.everyone}`}
+                            </p>
+                          </div>
+                          {confirmDeleteId === r.id ? (
+                            <div
+                              role="group"
+                              aria-label={`${t.confirmRemove}: ${r.title}`}
+                              className="flex w-full shrink-0 flex-wrap items-center justify-end gap-2 sm:w-auto"
+                            >
+                              <span className="text-sm font-semibold text-rose-200">{t.confirmRemove}</span>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteId(null)}
+                                className="min-h-11 rounded-full bg-white/10 px-3.5 text-sm font-bold text-white hover:bg-white/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-glow"
+                              >
+                                {t.cancel}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void remove(r)}
+                                className="min-h-11 rounded-full bg-rose-500 px-3.5 text-sm font-bold text-white hover:bg-rose-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-300"
+                              >
+                                {t.delete}
+                              </button>
+                            </div>
+                          ) : (
+                            <div className="flex shrink-0 items-center gap-1">
+                              <button
+                                type="button"
+                                aria-label={`${t.edit}: ${r.title}`}
+                                onClick={() => startEdit(r)}
+                                className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-white/60 transition hover:bg-white/10 hover:text-white active:scale-95"
+                              >
+                                <EditIcon className="h-5 w-5" />
+                              </button>
+                              <button
+                                type="button"
+                                aria-label={`${t.delete}: ${r.title}`}
+                                onClick={() => setConfirmDeleteId(r.id)}
+                                className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full text-white/60 transition hover:bg-rose-500/15 hover:text-rose-300 active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-400"
+                              >
+                                <TrashIcon />
+                              </button>
+                            </div>
+                          )}
+                        </>
                       )}
                     </li>
                   );
@@ -2080,7 +2439,7 @@ function RemindersView({
                         <CheckIcon className="h-6 w-6" />
                       </button>
                       <div className="min-w-0 flex-1">
-                        <p className={`text-xl font-bold leading-snug text-white ${r.done ? "line-through" : ""}`}>
+                        <p className={`break-words text-xl font-bold leading-snug text-white [overflow-wrap:anywhere] ${r.done ? "line-through" : ""}`}>
                           {r.title}
                         </p>
                         <p className="mt-0.5 text-base text-ink-muted">
@@ -2089,7 +2448,11 @@ function RemindersView({
                         </p>
                       </div>
                       {confirmDeleteId === r.id ? (
-                        <div className="flex w-full shrink-0 flex-wrap items-center justify-end gap-2 sm:w-auto">
+                        <div
+                          role="group"
+                          aria-label={`${t.confirmRemove}: ${r.title}`}
+                          className="flex w-full shrink-0 flex-wrap items-center justify-end gap-2 sm:w-auto"
+                        >
                           <span className="text-sm font-semibold text-rose-200">{t.confirmRemove}</span>
                           <button
                             type="button"
@@ -2161,19 +2524,38 @@ function MessagesView({
   errorSub: string | null;
   clearError: () => void;
 }) {
-  const [draft, setDraft] = useState("");
+  const [draft, setDraft] = useState(() => readStorage(STORAGE_KEYS.msgDraft));
   const [sending, setSending] = useState(false);
+  const [msgSearch, setMsgSearch] = useState("");
+  const [confirmMsgId, setConfirmMsgId] = useState<number | null>(null);
   const [translatingIds, setTranslatingIds] = useState<Record<number, boolean>>({});
   const [translateErrors, setTranslateErrors] = useState<Record<number, string>>({});
 
   // Reply bridge (English -> Hindi/Marathi preview only; does not save as message row)
-  const [bridgeDraft, setBridgeDraft] = useState("");
+  const [bridgeDraft, setBridgeDraft] = useState(() => readStorage(STORAGE_KEYS.bridgeDraft));
   const [bridgeTarget, setBridgeTarget] = useState<"hi-IN" | "mr-IN">("mr-IN");
   const [bridgeResult, setBridgeResult] = useState("");
   const [bridgeLoading, setBridgeLoading] = useState(false);
   const [bridgeSpeakState, setBridgeSpeakState] = useState<"idle" | "loading" | "playing" | "error">("idle");
   const [bridgeError, setBridgeError] = useState<string | null>(null);
   const bridgeSpeaking = bridgeSpeakState === "loading";
+
+  useEffect(() => {
+    writeStorage(STORAGE_KEYS.msgDraft, draft);
+  }, [draft]);
+
+  useEffect(() => {
+    writeStorage(STORAGE_KEYS.bridgeDraft, bridgeDraft);
+  }, [bridgeDraft]);
+
+  const msgQuery = msgSearch.trim().toLowerCase();
+  const visibleThread = msgQuery
+    ? thread.filter(
+        (m) =>
+          m.body.toLowerCase().includes(msgQuery) ||
+          (m.translated_text ?? "").toLowerCase().includes(msgQuery),
+      )
+    : thread;
 
   async function handleTranslateMessage(m: FamilyMessage) {
     setTranslatingIds((prev) => ({ ...prev, [m.id]: true }));
@@ -2262,6 +2644,7 @@ function MessagesView({
     try {
       await deleteMessage(m.id);
       setMessages((prev) => prev.filter((x) => x.id !== m.id));
+      setConfirmMsgId(null);
     } catch (err) {
       onError(err);
     }
@@ -2305,7 +2688,7 @@ function MessagesView({
               </li>
             );
           })}
-        </ul>
+          </ul>
       )}
 
       <ErrorCard error={error} errorTitle={errorTitle} errorSub={errorSub} retryLabel={t.retry} clearError={clearError} />
@@ -2326,28 +2709,65 @@ function MessagesView({
           </p>
         )}
 
-        {thread.length === 0 ? (
+        {thread.length > 0 && (
+          <div className="mt-4 flex items-center gap-2">
+            <input
+              type="search"
+              value={msgSearch}
+              onChange={(e) => setMsgSearch(e.target.value)}
+              placeholder={t.searchMessagesPh}
+              aria-label={t.searchMessagesPh}
+              className={inputCls}
+            />
+            {msgSearch && (
+              <button
+                type="button"
+                onClick={() => setMsgSearch("")}
+                className="glass min-h-12 shrink-0 rounded-full px-4 text-sm font-bold text-white hover:bg-white/15"
+              >
+                {t.clear}
+              </button>
+            )}
+          </div>
+        )}
+
+        {family.filter((m) => m.relation.trim().toLowerCase() !== "you").length === 0 ? (
+          <div className="py-10 text-center">
+            <UsersIcon className="mx-auto h-8 w-8 text-amber-glow" />
+            <p className="mt-3 text-lg font-bold text-white">{t.familyEmptyTitle}</p>
+            <p className="mt-1 text-base text-ink-muted">{t.noFamilyMessages}</p>
+            <a
+              href="#/family"
+              className="mt-4 inline-flex min-h-12 items-center gap-2 rounded-full bg-white px-6 text-base font-bold text-night transition hover:bg-amber-glow"
+            >
+              <PlusIcon className="h-5 w-5" />
+              {t.addFamilyCta}
+            </a>
+          </div>
+        ) : thread.length === 0 ? (
           <p className="py-10 text-center text-lg text-ink-muted">{t.noThread}</p>
+        ) : visibleThread.length === 0 ? (
+          <p className="py-10 text-center text-lg text-ink-muted">{t.noMatches}</p>
         ) : (
           <ul className="flex flex-col gap-4 py-6" aria-label={t.messages}>
-            {thread.map((m) => (
-              <li key={m.id} className={`flex items-end gap-2 ${m.direction === "out" ? "justify-end" : "justify-start"}`}>
+            {visibleThread.map((m) => (
+              <li key={m.id} className={`flex flex-wrap items-end gap-2 sm:flex-nowrap ${m.direction === "out" ? "justify-end" : "justify-start"}`}>
                 {m.direction === "in" && selectedPerson && avatar(selectedPerson, "h-9 w-9 text-sm")}
                 <div
-                  className={`group relative max-w-[85%] rounded-3xl px-5 py-3.5 shadow-lg ${
+                  className={`group relative min-w-0 max-w-[85%] rounded-3xl px-5 py-3.5 shadow-lg ${
                     m.direction === "out"
                       ? "rounded-br-lg bg-gradient-to-br from-saffron to-rose-500 text-white"
                       : "glass-strong rounded-bl-lg text-white"
                   }`}
                 >
-                  <p className="text-xl font-medium leading-snug">{m.body}</p>
-                  {m.translated_text ? (
+                  <p className="break-words text-xl font-medium leading-snug [overflow-wrap:anywhere]">{m.body}</p>
+                  {m.translated_text && m.translated_from !== "en-IN" ? (
                     <div
                       className={`mt-2.5 border-t pt-2 ${
                         m.direction === "out" ? "border-white/25" : "border-line-strong"
                       }`}
                     >
-                      <p className="text-base leading-snug text-white/95">{m.translated_text}</p>
+                      <p className="break-words text-base leading-snug text-white/95 [overflow-wrap:anywhere]">{m.translated_text}</p>
                       <p
                         className={`mt-1 flex items-center gap-1 text-xs font-semibold ${
                           m.direction === "out" ? "text-white/80" : "text-pine"
@@ -2394,14 +2814,38 @@ function MessagesView({
                     {formatDue(m.created_at, uiLang)}
                   </p>
                 </div>
-                <button
-                  type="button"
-                  aria-label={`${t.delete}: ${m.body}`}
-                  onClick={() => void remove(m)}
-                  className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-white/55 transition hover:bg-rose-500/15 hover:text-rose-300 active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-400"
-                >
-                  <TrashIcon className="h-5 w-5" />
-                </button>
+                {confirmMsgId === m.id ? (
+                  <div
+                    role="group"
+                    aria-label={`${t.confirmRemove}: ${m.body}`}
+                    className="flex w-full shrink-0 flex-wrap items-center justify-end gap-2 sm:w-auto"
+                  >
+                    <span className="text-xs font-semibold text-rose-200">{t.confirmRemove}</span>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmMsgId(null)}
+                      className="min-h-10 rounded-full bg-white/10 px-3 text-xs font-bold text-white hover:bg-white/20"
+                    >
+                      {t.cancel}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void remove(m)}
+                      className="min-h-10 rounded-full bg-rose-500 px-3 text-xs font-bold text-white hover:bg-rose-400"
+                    >
+                      {t.delete}
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    aria-label={`${t.delete}: ${m.body}`}
+                    onClick={() => setConfirmMsgId(m.id)}
+                    className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-white/55 transition hover:bg-rose-500/15 hover:text-rose-300 active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-400"
+                  >
+                    <TrashIcon className="h-5 w-5" />
+                  </button>
+                )}
               </li>
             ))}
           </ul>
@@ -2453,7 +2897,12 @@ function MessagesView({
           <input
             type="text"
             value={bridgeDraft}
-            onChange={(e) => setBridgeDraft(e.target.value)}
+            onChange={(e) => {
+              setBridgeDraft(e.target.value);
+              setBridgeResult("");
+              setBridgeSpeakState("idle");
+              setBridgeError(null);
+            }}
             placeholder={t.replyBridgePh}
             aria-label={t.replyBridgeTitle}
             className={inputCls}
@@ -2573,12 +3022,48 @@ function FamilyView({
   const [relation, setRelation] = useState("");
   const [memberLang, setMemberLang] = useState("hi-IN");
   const [saving, setSaving] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
   const [confirmingId, setConfirmingId] = useState<number | null>(null);
+  const [editingId, setEditingId] = useState<number | null>(null);
+  const [editName, setEditName] = useState("");
+  const [editRelation, setEditRelation] = useState("");
+  const [editLang, setEditLang] = useState("hi-IN");
+  const [editError, setEditError] = useState<string | null>(null);
+
+  function startEdit(m: FamilyMember) {
+    setEditingId(m.id);
+    setEditName(m.name);
+    setEditRelation(m.relation);
+    setEditLang(m.language);
+    setEditError(null);
+    setConfirmingId(null);
+  }
+
+  async function saveEdit(e: React.FormEvent, m: FamilyMember) {
+    e.preventDefault();
+    if (!editName.trim() || !editRelation.trim() || saving) return;
+    setSaving(true);
+    setEditError(null);
+    try {
+      const updated = await updateFamilyMember(m.id, {
+        name: editName.trim(),
+        relation: editRelation.trim(),
+        language: editLang,
+      });
+      setFamily((prev) => prev.map((x) => (x.id === updated.id ? updated : x)));
+      setEditingId(null);
+    } catch (err) {
+      setEditError(err instanceof Error ? err.message : t.errorTitle);
+    } finally {
+      setSaving(false);
+    }
+  }
 
   async function add(e: React.FormEvent) {
     e.preventDefault();
     if (!name.trim() || !relation.trim() || saving) return;
     setSaving(true);
+    setFormError(null);
     try {
       const created = await createFamilyMember({
         name: name.trim(),
@@ -2589,7 +3074,7 @@ function FamilyView({
       setName("");
       setRelation("");
     } catch (err) {
-      onError(err);
+      setFormError(err instanceof Error ? err.message : t.errorTitle);
     } finally {
       setSaving(false);
     }
@@ -2617,82 +3102,164 @@ function FamilyView({
       {loading ? (
         <GridSkeleton label={t.loading} count={4} />
       ) : (
-        <ul className="mt-8 grid gap-4 sm:grid-cols-2">
+        <>
+          {family.filter((m) => m.relation.trim().toLowerCase() !== "you").length === 0 && (
+            <div className="glass mt-6 rounded-3xl p-6 text-center shadow-card">
+              <p className="text-xl font-extrabold text-white">{t.familyEmptyTitle}</p>
+              <p className="mt-1 text-base text-ink-soft">{t.familyEmptySub}</p>
+            </div>
+          )}
+          <ul className="mt-8 grid gap-4 sm:grid-cols-2">
           {family.map((member) => {
             const talkedToday = daysSince(member.last_talked_at) === 0;
             const confirming = confirmingId === member.id;
+            const isSelf =
+              member.relation.trim().toLowerCase() === "you" ||
+              member.name.trim().toLowerCase() === "jivhesh";
             return (
               <li key={member.id} className="glass min-w-0 rounded-3xl p-6 shadow-card transition duration-300 hover:-translate-y-0.5 hover:bg-white/[0.07]">
-                <div className="flex items-start gap-4">
-                  {avatar(member, "h-16 w-16 text-2xl")}
-                  <div className="min-w-0 flex-1">
-                    <p className="truncate text-2xl font-extrabold leading-tight text-white">
-                      {displayName(member, uiLang)}
-                    </p>
-                    <p className="text-base text-ink-muted">
-                      {displayRelation(member, uiLang)} ·{" "}
-                      {lastTalkedLabel(member.last_talked_at, uiLang)}
-                    </p>
-                  </div>
-                  {!confirming && (
-                    <button
-                      type="button"
-                      aria-label={`${t.remove}: ${displayName(member, uiLang)}`}
-                      onClick={() => setConfirmingId(member.id)}
-                      className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-white/55 transition hover:bg-rose-500/15 hover:text-rose-300 active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-400"
+                {editingId === member.id ? (
+                  <form onSubmit={(e) => void saveEdit(e, member)} className="space-y-3">
+                    <input
+                      type="text"
+                      value={editName}
+                      onChange={(e) => setEditName(e.target.value)}
+                      aria-label={t.memberName}
+                      className={inputCls}
+                      required
+                    />
+                    <input
+                      type="text"
+                      value={editRelation}
+                      onChange={(e) => setEditRelation(e.target.value)}
+                      aria-label={t.relation}
+                      className={inputCls}
+                      required
+                    />
+                    <select
+                      value={editLang}
+                      onChange={(e) => setEditLang(e.target.value)}
+                      aria-label={t.language}
+                      className={selectCls}
                     >
-                      <TrashIcon />
-                    </button>
-                  )}
-                </div>
-
-                {confirming ? (
-                  <div className="mt-5 flex flex-wrap items-center gap-2.5">
-                    <p className="w-full text-lg font-bold text-rose-300">{t.confirmRemove}</p>
-                    <button
-                      type="button"
-                      onClick={() => void remove(member)}
-                      className="min-h-12 rounded-full bg-rose-500 px-5 text-lg font-bold text-white transition hover:bg-rose-400 active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-300"
-                    >
-                      {t.remove}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setConfirmingId(null)}
-                      className="glass min-h-12 rounded-full px-5 text-lg font-bold text-white transition hover:bg-white/[0.1] active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-glow"
-                    >
-                      {t.cancel}
-                    </button>
-                  </div>
+                      <option value="hi-IN">हिन्दी</option>
+                      <option value="mr-IN">मराठी</option>
+                      <option value="en-IN">English</option>
+                    </select>
+                    {editError && (
+                      <p role="alert" className="text-sm font-semibold text-amber-glow">{editError}</p>
+                    )}
+                    <div className="flex flex-wrap justify-end gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setEditingId(null)}
+                        className="min-h-11 rounded-full bg-white/10 px-4 text-sm font-bold text-white hover:bg-white/20"
+                      >
+                        {t.cancel}
+                      </button>
+                      <button
+                        type="submit"
+                        disabled={saving || !editName.trim() || !editRelation.trim()}
+                        className="min-h-11 rounded-full bg-white px-5 text-sm font-bold text-night hover:bg-amber-glow disabled:opacity-50"
+                      >
+                        {t.save}
+                      </button>
+                    </div>
+                  </form>
                 ) : (
-                  <div className="mt-5 flex flex-wrap gap-2.5">
-                    <button
-                      type="button"
-                      onClick={() => openThread(member.id)}
-                      className="inline-flex min-h-12 items-center gap-2 rounded-full bg-white px-5 text-lg font-bold text-night transition hover:bg-amber-glow active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-glow"
-                    >
-                      <MessageIcon className="h-5 w-5" />
-                      {t.nav.messages}
-                    </button>
-                    <button
-                      type="button"
-                      disabled={talkedToday}
-                      onClick={() => void onMarkTalked(member)}
-                      className={`inline-flex min-h-12 items-center gap-2 rounded-full px-5 text-lg font-bold transition active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-pine ${
-                        talkedToday
-                          ? "cursor-default bg-pine/20 text-pine"
-                          : "glass text-white hover:bg-white/[0.1]"
-                      }`}
-                    >
-                      {talkedToday ? <CheckIcon className="h-5 w-5" /> : <PhoneIcon className="h-5 w-5" />}
-                      {t.spokeToday}
-                    </button>
-                  </div>
+                  <>
+                    <div className="flex items-start gap-4">
+                      {avatar(member, "h-16 w-16 text-2xl")}
+                      <div className="min-w-0 flex-1">
+                        <p className="break-words text-2xl font-extrabold leading-tight text-white [overflow-wrap:anywhere]">
+                          {displayName(member, uiLang)}
+                        </p>
+                        <p className="break-words text-base text-ink-muted">
+                          {displayRelation(member, uiLang)} ·{" "}
+                          {lastTalkedLabel(member.last_talked_at, uiLang)}
+                        </p>
+                        <span className="mt-1.5 inline-block rounded-full bg-white/10 px-2.5 py-0.5 text-xs font-semibold text-ink-soft">
+                          {langBadgeLabel(member.language)}
+                        </span>
+                      </div>
+                      {!confirming && (
+                        <div className="flex shrink-0 items-center gap-1">
+                          <button
+                            type="button"
+                            aria-label={`${t.edit}: ${displayName(member, uiLang)}`}
+                            onClick={() => startEdit(member)}
+                            className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-white/55 transition hover:bg-white/10 hover:text-white active:scale-95"
+                          >
+                            <EditIcon className="h-5 w-5" />
+                          </button>
+                          {!isSelf && (
+                            <button
+                              type="button"
+                              aria-label={`${t.remove}: ${displayName(member, uiLang)}`}
+                              onClick={() => setConfirmingId(member.id)}
+                              className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-white/55 transition hover:bg-rose-500/15 hover:text-rose-300 active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-400"
+                            >
+                              <TrashIcon />
+                            </button>
+                          )}
+                        </div>
+                      )}
+                    </div>
+
+                    {confirming ? (
+                      <div
+                        role="group"
+                        aria-label={`${t.confirmRemove}: ${displayName(member, uiLang)}`}
+                        className="mt-5 flex flex-wrap items-center gap-2.5"
+                      >
+                        <p className="w-full text-lg font-bold text-rose-300">{t.confirmRemove}</p>
+                        <button
+                          type="button"
+                          onClick={() => void remove(member)}
+                          className="min-h-12 rounded-full bg-rose-500 px-5 text-lg font-bold text-white transition hover:bg-rose-400 active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-300"
+                        >
+                          {t.remove}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmingId(null)}
+                          className="glass min-h-12 rounded-full px-5 text-lg font-bold text-white transition hover:bg-white/[0.1] active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-glow"
+                        >
+                          {t.cancel}
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="mt-5 flex flex-wrap gap-2.5">
+                        <button
+                          type="button"
+                          onClick={() => openThread(member.id)}
+                          className="inline-flex min-h-12 items-center gap-2 rounded-full bg-white px-5 text-lg font-bold text-night transition hover:bg-amber-glow active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-glow"
+                        >
+                          <MessageIcon className="h-5 w-5" />
+                          {t.nav.messages}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={talkedToday}
+                          onClick={() => void onMarkTalked(member)}
+                          className={`inline-flex min-h-12 items-center gap-2 rounded-full px-5 text-lg font-bold transition active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-pine ${
+                            talkedToday
+                              ? "cursor-default bg-pine/20 text-pine"
+                              : "glass text-white hover:bg-white/[0.1]"
+                          }`}
+                        >
+                          {talkedToday ? <CheckIcon className="h-5 w-5" /> : <PhoneIcon className="h-5 w-5" />}
+                          {t.spokeToday}
+                        </button>
+                      </div>
+                    )}
+                  </>
                 )}
               </li>
             );
           })}
-        </ul>
+          </ul>
+        </>
       )}
 
       <form onSubmit={add} className="glass mt-8 rounded-3xl p-6 shadow-card">
@@ -2739,6 +3306,11 @@ function FamilyView({
             </select>
           </div>
         </div>
+        {formError && (
+          <p role="alert" className="mt-4 rounded-2xl border border-amber-glow/35 bg-amber-glow/10 px-4 py-2.5 text-base font-medium text-amber-glow">
+            {formError}
+          </p>
+        )}
         <button type="submit" disabled={saving || !name.trim() || !relation.trim()} className={`${primaryBtn} mt-5`}>
           <PlusIcon />
           {t.add}

@@ -81,7 +81,7 @@ def test_reminders_crud(client):
 
 
 def test_reminder_unknown_person_and_validation(client):
-    due = datetime.now(timezone.utc).isoformat()
+    due = (datetime.now(timezone.utc) + timedelta(hours=2)).isoformat()
     resp = client.post(
         "/api/reminders", json={"title": "x", "person_id": 9999, "due_at": due}
     )
@@ -89,6 +89,68 @@ def test_reminder_unknown_person_and_validation(client):
     assert resp.json()["error"]["code"] == "person_not_found"
     assert client.post("/api/reminders", json={"title": "", "due_at": due}).status_code == 422
     assert client.post("/api/reminders", json={"title": "x"}).status_code == 422
+    # Past manual reminder rejected with 400
+    past_due = (datetime.now(timezone.utc) - timedelta(hours=2)).isoformat()
+    past_resp = client.post("/api/reminders", json={"title": "Late", "due_at": past_due})
+    assert past_resp.status_code == 400
+    assert past_resp.json()["error"]["code"] == "reminder_past_time"
+
+
+def test_family_duplicate_409_edit_and_self_delete_guard(client):
+    dup = client.post(
+        "/api/family",
+        json={"name": "mummy", "relation": "Mom", "language": "hi-IN"},
+    )
+    assert dup.status_code == 409
+    assert dup.json()["error"]["code"] == "duplicate_family_member"
+
+    kaka = client.post(
+        "/api/family",
+        json={"name": "Kaka", "relation": "Uncle", "language": "mr-IN"},
+    ).json()
+    edited = client.patch(
+        f"/api/family/{kaka['id']}",
+        json={"name": "Kaka Ji", "relation": "Uncle", "language": "hi-IN"},
+    )
+    assert edited.status_code == 200
+    assert edited.json()["name"] == "Kaka Ji"
+    assert edited.json()["language"] == "hi-IN"
+
+    # Renaming to existing name -> 409
+    bad_rename = client.patch(f"/api/family/{kaka['id']}", json={"name": "Papa"})
+    assert bad_rename.status_code == 409
+
+    # Self member (Jivhesh) cannot be deleted
+    members = client.get("/api/family").json()
+    me = next(m for m in members if m["name"] == "Jivhesh")
+    del_me = client.delete(f"/api/family/{me['id']}")
+    assert del_me.status_code == 400
+    assert del_me.json()["error"]["code"] == "cannot_delete_self"
+
+
+def test_reminder_edit_and_past_edit_rejected(client):
+    mummy = client.get("/api/family").json()[0]
+    due = (datetime.now(timezone.utc) + timedelta(days=1)).isoformat()
+    rem = client.post(
+        "/api/reminders",
+        json={"title": "Morning walk", "person_id": mummy["id"], "due_at": due},
+    ).json()
+
+    new_due = (datetime.now(timezone.utc) + timedelta(days=2)).isoformat()
+    edited = client.patch(
+        f"/api/reminders/{rem['id']}",
+        json={"title": "Evening walk", "due_at": new_due},
+    )
+    assert edited.status_code == 200
+    assert edited.json()["title"] == "Evening walk"
+
+    past_due = (datetime.now(timezone.utc) - timedelta(days=1)).isoformat()
+    bad_edit = client.patch(
+        f"/api/reminders/{rem['id']}",
+        json={"due_at": past_due},
+    )
+    assert bad_edit.status_code == 400
+    assert bad_edit.json()["error"]["code"] == "reminder_past_time"
 
 
 def test_messages_crud_and_filter(client):
@@ -125,7 +187,7 @@ def test_message_validation_and_cascade_on_member_delete(client):
         == 422
     )
     client.post("/api/messages", json={"person_id": mummy["id"], "body": "नमस्ते"})
-    due = datetime.now(timezone.utc).isoformat()
+    due = (datetime.now(timezone.utc) + timedelta(hours=2)).isoformat()
     client.post(
         "/api/reminders",
         json={"title": "दवाई", "person_id": mummy["id"], "due_at": due},

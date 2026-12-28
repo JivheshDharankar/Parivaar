@@ -149,6 +149,14 @@ export const createFamilyMember = (body: {
     method: "POST",
     body: JSON.stringify(body),
   });
+export const updateFamilyMember = (
+  id: number,
+  body: { name?: string; relation?: string; language?: string },
+) =>
+  request<FamilyMember>(`/api/family/${id}`, {
+    method: "PATCH",
+    body: JSON.stringify(body),
+  });
 export const deleteFamilyMember = (id: number) =>
   request<{ deleted: boolean; id: number }>(`/api/family/${id}`, {
     method: "DELETE",
@@ -170,6 +178,19 @@ export const patchReminder = (id: number, done: boolean) =>
   request<Reminder>(`/api/reminders/${id}`, {
     method: "PATCH",
     body: JSON.stringify({ done }),
+  });
+export const updateReminder = (
+  id: number,
+  body: {
+    done?: boolean;
+    title?: string;
+    person_id?: number | null;
+    due_at?: string;
+  },
+) =>
+  request<Reminder>(`/api/reminders/${id}`, {
+    method: "PATCH",
+    body: JSON.stringify(body),
   });
 export const deleteReminder = (id: number) =>
   request<{ deleted: boolean; id: number }>(`/api/reminders/${id}`, {

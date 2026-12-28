@@ -64,6 +64,11 @@ body {
   color: #fff;
 }
 
+:focus-visible {
+  outline: 2px solid #f5a623;
+  outline-offset: 2px;
+}
+
 /* Near-black stage with subtle ambient teal + saffron + deep-emerald depth */
 .stage-bg {
   background:

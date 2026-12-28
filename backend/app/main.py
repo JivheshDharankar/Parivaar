@@ -15,17 +15,23 @@ from .intent_guards import (
     get_clarify_reply,
     get_confirm_message_saved_reply,
     get_confirm_reminder_reply,
+    get_echo_fallback,
     get_invalid_time_reply,
     get_negation_reply,
+    get_no_family_reply,
     get_past_time_reply,
     get_two_task_reply,
     get_unknown_person_reply,
     has_multiple_tasks,
     is_negated,
+    is_vague_request,
     looks_like_confirmation,
+    match_member_by_alias,
+    match_member_in_text,
     needs_language_fix,
     resolve_ist_date,
     resolve_reply_lang,
+    strip_echo_prefix,
 )
 from .sarvam_client import IST, SarvamClient, SarvamError, now_ist
 
@@ -70,29 +76,10 @@ class TranslateRequest(BaseModel):
     target_language: str
 
 
-_NAME_ALIASES: dict[str, tuple[str, ...]] = {
-    "mummy": ("mummy", "mom", "माँ", "मम्मी", "आई"),
-    "papa": ("papa", "dad", "पिता", "पापा", "बाबा"),
-    "dadi": ("dadi", "grandmother", "grandma", "दादी", "आजी"),
-}
-
-
 def _match_member(
     members: list[FamilyMember], person_name: str | None
 ) -> FamilyMember | None:
-    if not person_name:
-        return None
-    needle = person_name.strip().lower()
-    if not needle:
-        return None
-    for m in members:
-        if m.name.lower() == needle:
-            return m
-    for m in members:
-        aliases = _NAME_ALIASES.get(m.name.lower(), ())
-        if needle in aliases:
-            return m
-    return None
+    return match_member_by_alias(members, person_name)
 
 
 def _last_called_reply(member: FamilyMember, language: str, now_utc: datetime) -> str:
@@ -274,8 +261,9 @@ async def intent_action(payload: IntentRequest, request: Request) -> dict:
     with database.session() as session:
         members = session.query(FamilyMember).order_by(FamilyMember.id).all()
         family_names = [m.name for m in members]
+        non_self_members = [m for m in members if not _is_self_member(m)]
 
-        # 1. Deterministic pre-model guards: negation & two-task utterances (0ms, zero hallucination)
+        # 1. Deterministic pre-model guards: negation, two-task, unknown, vague (0ms)
         if is_negated(payload.text):
             return {
                 "intent": "unclear",
@@ -302,15 +290,33 @@ async def intent_action(payload: IntentRequest, request: Request) -> dict:
                 "mock": settings.sarvam_mock,
             }
 
-        unknown_in_text = detect_unknown_person(payload.text, family_names)
+        unknown_in_text = detect_unknown_person(payload.text, members)
         if unknown_in_text:
+            reply = (
+                get_no_family_reply(lang_key)
+                if not non_self_members
+                else get_unknown_person_reply(lang_key, unknown_in_text, family_names)
+            )
             return {
                 "intent": "unclear",
                 "person_name": None,
                 "task": None,
                 "remind_at_iso": None,
                 "message_text": None,
-                "reply_text": get_unknown_person_reply(lang_key, unknown_in_text, family_names),
+                "reply_text": reply,
+                "needs_clarification": True,
+                "created": None,
+                "mock": settings.sarvam_mock,
+            }
+
+        if is_vague_request(payload.text):
+            return {
+                "intent": "unclear",
+                "person_name": None,
+                "task": None,
+                "remind_at_iso": None,
+                "message_text": None,
+                "reply_text": get_clarify_reply(lang_key),
                 "needs_clarification": True,
                 "created": None,
                 "mock": settings.sarvam_mock,
@@ -348,12 +354,20 @@ async def intent_action(payload: IntentRequest, request: Request) -> dict:
                 result = retry_result.model_copy(update={"reply_text": fallback})
 
         # Never invent a family member; only keep a matched DB member name.
+        # Fall back to matching known aliases directly in the utterance (e.g. बाबांना -> Papa).
         matched = _match_member(members, result.person_name)
+        if matched is None and result.intent in ("create_reminder", "send_message", "ask_last_called"):
+            matched = match_member_in_text(payload.text, members)
         safe_person_name = matched.name if matched else None
         reply_text = result.reply_text
         needs_clarification = result.needs_clarification
         remind_at_iso = result.remind_at_iso
         created: dict | None = None
+
+        if result.intent == "general_question":
+            reply_text = strip_echo_prefix(reply_text, payload.text)
+            if not reply_text.strip() or needs_language_fix(reply_text, lang_key):
+                reply_text = get_echo_fallback(lang_key)
 
         if result.intent == "ask_last_called":
             if matched is not None:
@@ -367,16 +381,17 @@ async def intent_action(payload: IntentRequest, request: Request) -> dict:
                     needs_clarification = False
                 else:
                     needs_clarification = True
-                    reply_text = {
-                        "mr": "अजून कुटुंबातील इतर कोणाचंही नाव जोडलेलं नाही.",
-                        "en": "You haven't added any family members yet.",
-                        "hi": "अभी परिवार के किसी अन्य सदस्य का नाम नहीं जुड़ा है।",
-                    }[lang_key]
+                    reply_text = get_no_family_reply(lang_key)
 
         elif result.intent == "create_reminder":
             # Reject raw-sentence titles or hallucinated reminder when task is blank
             raw_task = (result.task or "").strip()
-            if not needs_clarification and remind_at_iso and raw_task:
+            if not non_self_members and ((result.person_name or "").strip() or matched is None):
+                needs_clarification = True
+                remind_at_iso = None
+                safe_person_name = None
+                reply_text = get_no_family_reply(lang_key)
+            elif not needs_clarification and remind_at_iso and raw_task:
                 try:
                     due_dt = datetime.fromisoformat(remind_at_iso)
                     if due_dt.tzinfo is None:
@@ -420,9 +435,10 @@ async def intent_action(payload: IntentRequest, request: Request) -> dict:
                         session.add(reminder)
                         session.commit()
                         created = {"type": "reminder", "id": reminder.id}
-                        # Enforce reply language matches input on confirmation
-                        if needs_language_fix(reply_text, lang_key):
-                            reply_text = get_confirm_reminder_reply(lang_key)
+                        # Always repeat task + person + IST date/time in exact input language
+                        reply_text = get_confirm_reminder_reply(
+                            lang_key, raw_task, safe_person_name, due_ist
+                        )
             else:
                 needs_clarification = True
                 remind_at_iso = None
@@ -430,7 +446,11 @@ async def intent_action(payload: IntentRequest, request: Request) -> dict:
                     reply_text = get_clarify_reply(lang_key)
 
         elif result.intent == "send_message":
-            if matched is None:
+            if not non_self_members:
+                needs_clarification = True
+                safe_person_name = None
+                reply_text = get_no_family_reply(lang_key)
+            elif matched is None:
                 needs_clarification = True
                 names = ", ".join(family_names) if family_names else ""
                 if lang_key == "mr":
@@ -452,8 +472,8 @@ async def intent_action(payload: IntentRequest, request: Request) -> dict:
                         else "यह संदेश किसके लिए सेव करना है?"
                     )
             elif not needs_clarification and (result.message_text or "").strip():
-                msg_lang = _normalize_lang(payload.language)
                 msg_body = result.message_text.strip()
+                msg_lang = _normalize_lang(resolve_reply_lang(msg_body, lang_key))
                 translated_text: str | None = None
                 translated_from: str | None = None
                 if msg_lang in ("hi-IN", "mr-IN"):
@@ -476,8 +496,8 @@ async def intent_action(payload: IntentRequest, request: Request) -> dict:
                 session.add(message)
                 session.commit()
                 created = {"type": "message", "id": message.id}
-                # Always confirm honestly as "saved (preview)", never claiming SMS/WhatsApp sent
-                reply_text = get_confirm_message_saved_reply(lang_key, matched.name)
+                # Always confirm honestly as "saved (preview)" with recipient + snippet
+                reply_text = get_confirm_message_saved_reply(lang_key, matched.name, msg_body)
             else:
                 needs_clarification = True
                 if not reply_text.strip() or looks_like_confirmation(reply_text) or needs_language_fix(reply_text, lang_key):

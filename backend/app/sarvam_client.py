@@ -698,6 +698,31 @@ class SarvamClient:
             words = re.findall(r"[A-Za-z]{2,}", s or "")
             return sum(1 for w in words if w.lower() not in allowed)
 
+        _WEEKDAY_TIME_RE = re.compile(
+            r"(?:"
+            r"\b(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b|"
+            r"सोमवार|मंगलवार|मंगळवार|बुधवार|गुरुवार|शुक्रवार|शनिवार|रविवार|"
+            r"\b\d{1,2}:\d{2}\b|\b\d{1,2}\s*(?:am|pm)\b|बजे|वाजता"
+            r")",
+            re.IGNORECASE,
+        )
+
+        def _is_gibberish_or_hallucinated(candidate: str, source: str) -> bool:
+            if not candidate or "\ufffd" in candidate:
+                return True
+            if not re.search(r"[A-Za-z\u0900-\u097F]", candidate):
+                return True
+            # Repeated nonsense word 4+ times in a row
+            if re.search(r"(\b\w+\b)(?:\s+\1){3,}", candidate, re.IGNORECASE):
+                return True
+            # Hallucinated weekday/time fragment not present in source text
+            src_hits = {h.lower() for h in _WEEKDAY_TIME_RE.findall(source)}
+            out_hits = {h.lower() for h in _WEEKDAY_TIME_RE.findall(candidate)}
+            # Allow simple equivalent translation when source already had ANY weekday/time cue
+            if out_hits and not src_hits:
+                return True
+            return False
+
         async def _call_translate(mode: str) -> str:
             payload = {
                 "input": cleaned,
@@ -763,19 +788,43 @@ class SarvamClient:
 
         translated = await _call_translate(TRANSLATE_MODE)
 
-        # If translating English -> Hindi/Marathi and modern-colloquial leaves
-        # English words/chunks behind (e.g. "reading glasses"), retry once with formal mode.
-        if (
+        # Retry with formal mode if modern-colloquial hallucinates weekday/time fragments,
+        # produces gibberish, or leaves English words behind on en -> hi/mr.
+        bad_initial = _is_gibberish_or_hallucinated(translated, cleaned)
+        leftover_en = (
             source_language == "en-IN"
             and target_language in ("hi-IN", "mr-IN")
             and _leftover_english_words(translated) >= 1
-        ):
+        )
+        if bad_initial or leftover_en:
             try:
                 formal = await _call_translate("formal")
-                if _leftover_english_words(formal) < _leftover_english_words(translated):
+                bad_formal = _is_gibberish_or_hallucinated(formal, cleaned)
+                if bad_initial:
+                    if not bad_formal:
+                        translated = formal
+                    else:
+                        raise SarvamError(
+                            code="translate_bad_output",
+                            message="Could not produce a reliable translation. Showing original text.",
+                            status=502,
+                        )
+                elif not bad_formal and _leftover_english_words(formal) < _leftover_english_words(translated):
                     translated = formal
-            except SarvamError:
-                pass
+            except SarvamError as exc:
+                if exc.code == "translate_bad_output" or bad_initial:
+                    raise SarvamError(
+                        code="translate_bad_output",
+                        message="Could not produce a reliable translation. Showing original text.",
+                        status=502,
+                    ) from exc
+
+        if _is_gibberish_or_hallucinated(translated, cleaned):
+            raise SarvamError(
+                code="translate_bad_output",
+                message="Could not produce a reliable translation. Showing original text.",
+                status=502,
+            )
 
         return {
             "translated_text": translated,

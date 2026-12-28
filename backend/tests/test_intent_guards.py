@@ -12,9 +12,12 @@ from app.intent_guards import (
     detect_unknown_person,
     has_multiple_tasks,
     is_negated,
+    is_vague_request,
     looks_like_confirmation,
+    match_member_by_alias,
     resolve_ist_date,
     resolve_reply_lang,
+    strip_echo_prefix,
 )
 
 
@@ -273,3 +276,173 @@ def test_translate_retries_formal_when_english_chunks_remain(monkeypatch, tmp_pa
     assert modes == ["modern-colloquial", "formal"]
     assert "चश्मा" in resp.json()["translated_text"]
     assert "reading glasses" not in resp.json()["translated_text"].lower()
+
+
+def test_reply_lang_overrides_mismatched_ui_language():
+    assert resolve_reply_lang("Who should I call today?", "hi-IN") == "en"
+    assert resolve_reply_lang("Who should I call today?", "mr-IN") == "en"
+    assert resolve_reply_lang("आज कोणाला कॉल करायचा आहे?", "en-IN") == "mr"
+    assert resolve_reply_lang("बाबांना उद्या सकाळी आठवण कर", "en-IN") == "mr"
+    assert resolve_reply_lang("पापा को कल सुबह दवा याद दिलाना", "en-IN") == "hi"
+    assert resolve_reply_lang("Mummy ko bolo main kal aa raha hoon", "en-IN") == "hi"
+
+
+def test_marathi_negation_exact_sentence_creates_nothing(monkeypatch, tmp_path):
+    client, _ = make_client(monkeypatch, tmp_path)
+    assert is_negated("बाबांना औषधाची आठवण करू नको")
+    assert is_negated("मला आठवण नको")
+    assert is_negated("नाही आठवण लावायची")
+    assert is_negated("उद्या पापांना सांगू नका")
+    assert not is_negated("बाहेर पाऊस पडतोय का? नाही, थंड हवा आहे.")
+
+    resp = client.post(
+        "/api/intent",
+        json={"text": "बाबांना औषधाची आठवण करू नको", "language": "en-IN"},
+    )
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["created"] is None
+    assert "नाही" in body["reply_text"]  # Marathi reply even with mismatched en-IN!
+    assert client.get("/api/reminders").json() == []
+
+
+def test_vague_hi_mr_en_requests_clarify_in_same_language(monkeypatch, tmp_path):
+    client, _ = make_client(monkeypatch, tmp_path)
+    for text, expected_sub in [
+        ("वो काम बाद में याद दिलाना", "स्पष्ट"),
+        ("ते काम नंतर सांग", "स्पष्ट"),
+        ("that thing later", "clarify"),
+    ]:
+        assert is_vague_request(text), f"Expected vague: {text}"
+        resp = client.post("/api/intent", json={"text": text, "language": "en-IN"})
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["created"] is None
+        assert body["needs_clarification"] is True
+        assert expected_sub in body["reply_text"].lower() or expected_sub in body["reply_text"]
+
+
+def test_person_aliases_and_confirmation_repeat_details(monkeypatch, tmp_path):
+    client, main_mod = make_client(monkeypatch, tmp_path)
+    fake_now = datetime(2026, 12, 28, 14, 0, 0, tzinfo=IST)
+    monkeypatch.setattr(main_mod, "now_ist", lambda: fake_now)
+
+    # Model returns person_name=None even though user explicitly wrote "बाबांना"
+    async def fake_post(self, url, **kwargs):
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {
+                        "message": {
+                            "content": json.dumps(
+                                {
+                                    "intent": "create_reminder",
+                                    "person_name": None,
+                                    "task": "फिरायला जाणे",
+                                    "remind_at_iso": "2026-12-29T07:00:00+05:30",
+                                    "message_text": None,
+                                    "reply_text": "ठीक है, सेट कर दिया।",
+                                    "needs_clarification": False,
+                                }
+                            )
+                        }
+                    }
+                ]
+            },
+        )
+
+    monkeypatch.setattr(httpx.AsyncClient, "post", fake_post)
+    resp = client.post(
+        "/api/intent",
+        json={"text": "उद्या सकाळी ७ वाजता बाबांना फिरायला जायची आठवण कर", "language": "hi-IN"},
+    )
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["person_name"] == "Papa"
+    assert body["created"]["type"] == "reminder"
+    # Confirmation MUST be in Marathi and repeat person + task + date/time!
+    assert "Papa" in body["reply_text"]
+    assert "फिरायला जाणे" in body["reply_text"]
+    assert "29" in body["reply_text"]
+    assert "आठवण" in body["reply_text"]
+
+
+def test_general_reply_strips_echo_prefix(monkeypatch, tmp_path):
+    assert strip_echo_prefix("आज खूप ऊन आहे. पाणी प्या आणि काळजी घ्या.", "आज खूप ऊन आहे") == "पाणी प्या आणि काळजी घ्या."
+    client, _ = make_client(monkeypatch, tmp_path)
+
+    async def fake_post(self, url, **kwargs):
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {
+                        "message": {
+                            "content": json.dumps(
+                                {
+                                    "intent": "general_question",
+                                    "person_name": None,
+                                    "task": None,
+                                    "remind_at_iso": None,
+                                    "message_text": None,
+                                    "reply_text": "आज खूप ऊन आहे. काळजी घ्या आणि पाणी प्या.",
+                                    "needs_clarification": False,
+                                }
+                            )
+                        }
+                    }
+                ]
+            },
+        )
+
+    monkeypatch.setattr(httpx.AsyncClient, "post", fake_post)
+    resp = client.post("/api/intent", json={"text": "आज खूप ऊन आहे", "language": "en-IN"})
+    assert resp.status_code == 200
+    reply = resp.json()["reply_text"]
+    assert not reply.startswith("आज खूप ऊन आहे")
+    assert "काळजी घ्या" in reply
+
+
+def test_translate_rejects_hallucinated_weekday_time_after_formal_retry(monkeypatch, tmp_path):
+    client, _ = make_client(monkeypatch, tmp_path)
+    modes = []
+
+    async def fake_post(self, url, **kwargs):
+        modes.append(kwargs["json"]["mode"])
+        return httpx.Response(
+            200,
+            json={"translated_text": "सोमवारी सकाळी 9:00 AM ला भेटा"},
+        )
+
+    monkeypatch.setattr(httpx.AsyncClient, "post", fake_post)
+    resp = client.post(
+        "/api/translate",
+        json={
+            "text": "Take care of yourself",
+            "source_language": "en-IN",
+            "target_language": "mr-IN",
+        },
+    )
+    assert resp.status_code == 502
+    assert resp.json()["error"]["code"] == "translate_bad_output"
+    assert modes == ["modern-colloquial", "formal"]
+
+
+def test_alias_helper_maps_hindi_and_marathi_forms():
+    from types import SimpleNamespace
+
+    members = [
+        SimpleNamespace(name="Mummy"),
+        SimpleNamespace(name="Papa"),
+        SimpleNamespace(name="Dadi"),
+    ]
+    assert match_member_by_alias(members, "बाबांना").name == "Papa"
+    assert match_member_by_alias(members, "बाबा").name == "Papa"
+    assert match_member_by_alias(members, "आईला").name == "Mummy"
+    assert match_member_by_alias(members, "मम्मी").name == "Mummy"
+    assert match_member_by_alias(members, "आजीला").name == "Dadi"
+    assert match_member_by_alias(members, "दादी").name == "Dadi"
+    assert match_member_by_alias(members, "राजेश") is None
+    assert detect_unknown_person("बाबांना सांग मी संध्याकाळी उशिरा येईन", ["Mummy", "Papa", "Dadi", "Jivhesh"]) is None
+    assert detect_unknown_person("स्नेहाला सांग मी येत आहे", ["Mummy", "Papa", "Dadi", "Jivhesh"]) == "स्नेहा"

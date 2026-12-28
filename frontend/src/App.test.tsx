@@ -46,6 +46,11 @@ function installApi(state: State = seedState()) {
       return respond(member);
     }
     const delFamily = url.match(/^\/api\/family\/(\d+)$/);
+    if (delFamily && method === "PATCH") {
+      const member = state.family.find((m) => m.id === Number(delFamily[1]))!;
+      Object.assign(member, body);
+      return respond(member);
+    }
     if (delFamily && method === "DELETE") {
       state.family = state.family.filter((m) => m.id !== Number(delFamily[1]));
       return respond({ deleted: true, id: Number(delFamily[1]) });
@@ -59,7 +64,7 @@ function installApi(state: State = seedState()) {
     const patchReminder = url.match(/^\/api\/reminders\/(\d+)$/);
     if (patchReminder && method === "PATCH") {
       const reminder = state.reminders.find((r) => r.id === Number(patchReminder[1]))!;
-      reminder.done = body.done;
+      Object.assign(reminder, body);
       return respond(reminder);
     }
     if (patchReminder && method === "DELETE") {
@@ -107,6 +112,8 @@ function installApi(state: State = seedState()) {
 
 beforeEach(() => {
   vi.unstubAllGlobals();
+  window.localStorage.clear();
+  window.location.hash = "";
   installApi();
 });
 
@@ -331,6 +338,8 @@ describe("Parivaar views and CRUD", () => {
     });
 
     fireEvent.click(screen.getByRole("button", { name: /हटाएँ: मी रविवारी येईन/ }));
+    expect(await screen.findByText("पक्का हटाएँ?")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /^हटाएँ$/ }));
     await waitFor(() =>
       expect(screen.queryByText("मी रविवारी येईन")).not.toBeInTheDocument(),
     );
@@ -754,5 +763,156 @@ describe("Parivaar Day 4 — Clean demo seed & upcoming separation", () => {
 
     fireEvent.click(screen.getByRole("button", { name: /बोलकर सुनें/ }));
     expect(await screen.findByText(/आवाज़ चल नहीं पाई/)).toBeInTheDocument();
+  });
+
+  it("persists language and home draft across remount and handles invalid hash route", async () => {
+    window.location.hash = "#/bad-route";
+    const { unmount } = render(<App />);
+    expect(await screen.findByText("यह पेज नहीं मिला")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /घर वापस जाएँ/ }));
+    expect(await screen.findByText("नमस्ते!")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "English" }));
+    const input = screen.getByLabelText(/Speak or type/) as HTMLInputElement;
+    fireEvent.change(input, { target: { value: "Remember milk tomorrow" } });
+    unmount();
+
+    render(<App />);
+    expect(await screen.findByText("Hello!")).toBeInTheDocument();
+    expect((screen.getByLabelText(/Speak or type/) as HTMLInputElement).value).toBe(
+      "Remember milk tomorrow",
+    );
+  });
+
+  it("Reply Bridge clears stale translation when source text is edited or cleared", async () => {
+    const { fetchMock } = installApi();
+    const original = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (url === "/api/translate" && init?.method === "POST") {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            translated_text: "मी वेळेवर पोहोचेन",
+            source_language: "en-IN",
+            target_language: "mr-IN",
+            mock: true,
+          }),
+        };
+      }
+      return original(url, init);
+    });
+
+    render(<App />);
+    await screen.findAllByText("मम्मी");
+    fireEvent.click(screen.getAllByRole("button", { name: /संदेश/ })[0]);
+    const bridgeInput = await screen.findByLabelText(/Reply Bridge/);
+    fireEvent.change(bridgeInput, { target: { value: "I will reach on time" } });
+    fireEvent.click(within(bridgeInput.closest("form")!).getByRole("button", { name: /अनुवाद करें/ }));
+    expect(await screen.findByText("मी वेळेवर पोहोचेन")).toBeInTheDocument();
+
+    // Editing source clears stale translation and hides/disables Speak
+    fireEvent.change(bridgeInput, { target: { value: "I will reach late" } });
+    expect(screen.queryByText("मी वेळेवर पोहोचेन")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /बोलकर सुनें/ })).not.toBeInTheDocument();
+  });
+
+  it("shows distinct mic permission denied error, inline edit, search filter, and self delete protection", async () => {
+    Object.defineProperty(navigator, "mediaDevices", {
+      configurable: true,
+      value: {
+        getUserMedia: vi.fn().mockRejectedValue(Object.assign(new Error("denied"), { name: "NotAllowedError" })),
+      },
+    });
+    const state = seedState();
+    state.reminders.push({
+      id: 301,
+      title: "शाम की सैर",
+      person_id: 2,
+      due_at: new Date(Date.now() + 86_400_000).toISOString(),
+      done: false,
+      created_at: daysAgo(0),
+    });
+    installApi(state);
+
+    render(<App />);
+    await screen.findAllByText("मम्मी");
+    fireEvent.click(screen.getByRole("button", { name: /बोलने के लिए दबाएँ/ }));
+    expect(await screen.findByText(/माइक की अनुमति बंद है/)).toBeInTheDocument();
+
+    // Reminders: select change does not clear title, search filters, inline edit saves
+    fireEvent.click(screen.getAllByRole("button", { name: /रिमाइंडर/ })[0]);
+    const titleInput = (await screen.findByLabelText(/रिमाइंडर क्या है/)) as HTMLInputElement;
+    fireEvent.change(titleInput, { target: { value: "दूध लाना" } });
+    fireEvent.change(screen.getByLabelText(/किसके लिए/), { target: { value: "1" } });
+    expect(titleInput.value).toBe("दूध लाना");
+
+    fireEvent.change(screen.getByLabelText(/रिमाइंडर खोजें/), { target: { value: "zzz" } });
+    expect(await screen.findByText("कुछ नहीं मिला।")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /साफ़ करें/ }));
+    fireEvent.click(screen.getByRole("button", { name: /बदलें: शाम की सैर/ }));
+    const editInput = screen.getAllByLabelText(/रिमाइंडर क्या है/)[1] as HTMLInputElement;
+    fireEvent.change(editInput, { target: { value: "सुबह की सैर" } });
+    fireEvent.click(screen.getByRole("button", { name: /^सहेजें$/ }));
+    expect(await screen.findByText("सुबह की सैर")).toBeInTheDocument();
+
+    // Family: self member (Jivhesh) cannot be deleted, language badge visible, inline edit works
+    fireEvent.click(screen.getAllByRole("button", { name: /परिवार/ })[0]);
+    await screen.findAllByText("जिव्हेश");
+    expect(screen.queryByRole("button", { name: /हटाएँ: जिव्हेश/ })).not.toBeInTheDocument();
+    expect(screen.getAllByText("मराठी").length).toBeGreaterThan(0);
+    fireEvent.click(screen.getByRole("button", { name: /बदलें: पापा/ }));
+    const editName = screen.getByDisplayValue("Papa") as HTMLInputElement;
+    fireEvent.change(editName, { target: { value: "Papa Ji" } });
+    fireEvent.click(screen.getByRole("button", { name: /^सहेजें$/ }));
+    expect((await screen.findAllByText("Papa Ji")).length).toBeGreaterThan(0);
+  });
+
+  it("skips Mayura translation label on EN->EN rows", async () => {
+    const state = seedState();
+    state.messages.push({
+      id: 401,
+      person_id: 1,
+      body: "Hello Mom, reaching home soon.",
+      language: "en-IN",
+      direction: "out",
+      translated_text: "Hello Mom, reaching home soon.",
+      translated_from: "en-IN",
+      created_at: daysAgo(0),
+    });
+    installApi(state);
+    render(<App />);
+    await screen.findAllByText("मम्मी");
+    fireEvent.click(screen.getAllByRole("button", { name: /संदेश/ })[0]);
+    expect(await screen.findByText("Hello Mom, reaching home soon.")).toBeInTheDocument();
+    expect(screen.queryByText(/Mayura द्वारा अनुवादित/)).not.toBeInTheDocument();
+  });
+
+  it("shows warm empty-family cards with Add Family action and Everyone label on orphaned reminders", async () => {
+    const state = {
+      family: [
+        { id: 4, name: "Jivhesh", relation: "You", language: "en-IN", last_talked_at: daysAgo(0), created_at: daysAgo(30) },
+      ],
+      reminders: [
+        {
+          id: 501,
+          title: "बिजली का बिल",
+          person_id: null,
+          due_at: new Date(Date.now() + 86_400_000).toISOString(),
+          done: false,
+          created_at: daysAgo(0),
+        },
+      ],
+      messages: [],
+      nextId: 600,
+    };
+    installApi(state);
+    render(<App />);
+    expect(await screen.findByText("अभी परिवार का कोई सदस्य नहीं है")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /परिवार जोड़ें/ })).toBeInTheDocument();
+    expect(screen.getByText(/सभी के लिए/)).toBeInTheDocument();
+
+    fireEvent.click(screen.getAllByRole("button", { name: /संदेश/ })[0]);
+    expect(await screen.findByText(/संदेश लिखने के लिए पहले परिवार में किसी का नाम जोड़ें/)).toBeInTheDocument();
   });
 });

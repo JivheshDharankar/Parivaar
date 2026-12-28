@@ -17,7 +17,7 @@ from datetime import datetime, timedelta, timezone
 
 from sqlalchemy.orm import Session
 
-from .db import Database, FamilyMember, Message, Reminder
+from .db import AppMeta, Database, FamilyMember, Message, Reminder
 
 IST = timezone(timedelta(hours=5, minutes=30))
 
@@ -45,6 +45,23 @@ def seed_demo_data(
     """
     current_utc = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
     inserted = {"family_members": 0, "reminders": 0, "messages": 0}
+
+    # Check persistent sentinel so deleting seed members/reminders/messages never
+    # resurrects them on backend restart. Only explicit reset clears this flag.
+    seeded_flag = session.get(AppMeta, "demo_seeded")
+    if seeded_flag is not None and seeded_flag.value == "1":
+        return inserted
+
+    has_existing_family = session.query(FamilyMember).count() > 0
+    if has_existing_family:
+        # Legacy DB already initialized with family rows: mark sentinel without
+        # resurrecting or injecting demo rows into real user data.
+        if seeded_flag is None:
+            session.add(AppMeta(key="demo_seeded", value="1"))
+        else:
+            seeded_flag.value = "1"
+        session.commit()
+        return inserted
 
     if session.query(FamilyMember).count() == 0:
         session.add_all(
@@ -79,6 +96,9 @@ def seed_demo_data(
         inserted["family_members"] = 4
 
     if not include_demo_items:
+        # Mark sentinel only when demo items were explicitly omitted? No — if tests
+        # use seed_demo=False they may call seed_demo_data(include_demo_items=True)
+        # directly, so keep sentinel unset here when include_demo_items=False.
         return inserted
 
     members = {m.name: m for m in session.query(FamilyMember).all()}
@@ -154,6 +174,12 @@ def seed_demo_data(
             session.commit()
             inserted["messages"] = len(messages)
 
+    flag = session.get(AppMeta, "demo_seeded")
+    if flag is None:
+        session.add(AppMeta(key="demo_seeded", value="1"))
+    else:
+        flag.value = "1"
+    session.commit()
     return inserted
 
 
@@ -166,6 +192,7 @@ def reset_demo_database(database: Database, *, confirm: bool = False) -> dict[st
         session.query(Message).delete()
         session.query(Reminder).delete()
         session.query(FamilyMember).delete()
+        session.query(AppMeta).filter(AppMeta.key == "demo_seeded").delete()
         session.commit()
         return seed_demo_data(session, include_demo_items=True)
 

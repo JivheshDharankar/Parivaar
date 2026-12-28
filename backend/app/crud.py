@@ -13,6 +13,7 @@ from typing import Literal
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from .db import Database, FamilyMember, Message, Reminder, utcnow
@@ -54,6 +55,12 @@ class FamilyCreate(BaseModel):
     language: LanguageCode = "hi-IN"
 
 
+class FamilyPatch(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=80)
+    relation: str | None = Field(default=None, min_length=1, max_length=40)
+    language: LanguageCode | None = None
+
+
 class ReminderCreate(BaseModel):
     title: str = Field(min_length=1, max_length=200)
     person_id: int | None = None
@@ -61,7 +68,10 @@ class ReminderCreate(BaseModel):
 
 
 class ReminderPatch(BaseModel):
-    done: bool
+    done: bool | None = None
+    title: str | None = Field(default=None, min_length=1, max_length=200)
+    person_id: int | None = None
+    due_at: datetime | None = None
 
 
 class MessageCreate(BaseModel):
@@ -135,12 +145,58 @@ def list_family(session: Session = Depends(get_db)) -> list[dict]:
 
 @router.post("/family", status_code=201)
 def create_family(payload: FamilyCreate, session: Session = Depends(get_db)) -> dict:
+    clean_name = payload.name.strip()
+    if not clean_name:
+        raise ApiProblem("invalid_name", "Please enter a family member name.", status=400)
+    existing = (
+        session.query(FamilyMember)
+        .filter(func.lower(FamilyMember.name) == clean_name.lower())
+        .first()
+    )
+    if existing is not None:
+        raise ApiProblem(
+            "duplicate_family_member",
+            f"{clean_name} is already in your family list.",
+            status=409,
+        )
     member = FamilyMember(
-        name=payload.name.strip(),
+        name=clean_name,
         relation=payload.relation.strip(),
         language=payload.language,
     )
     session.add(member)
+    session.commit()
+    return member_out(member)
+
+
+@router.patch("/family/{member_id}")
+def patch_family(
+    member_id: int, payload: FamilyPatch, session: Session = Depends(get_db)
+) -> dict:
+    member = _get_member(session, member_id)
+    if payload.name is not None:
+        clean_name = payload.name.strip()
+        if not clean_name:
+            raise ApiProblem("invalid_name", "Please enter a family member name.", status=400)
+        dup = (
+            session.query(FamilyMember)
+            .filter(
+                func.lower(FamilyMember.name) == clean_name.lower(),
+                FamilyMember.id != member_id,
+            )
+            .first()
+        )
+        if dup is not None:
+            raise ApiProblem(
+                "duplicate_family_member",
+                f"{clean_name} is already in your family list.",
+                status=409,
+            )
+        member.name = clean_name
+    if payload.relation is not None:
+        member.relation = payload.relation.strip()
+    if payload.language is not None:
+        member.language = payload.language
     session.commit()
     return member_out(member)
 
@@ -156,6 +212,12 @@ def mark_talked(member_id: int, session: Session = Depends(get_db)) -> dict:
 @router.delete("/family/{member_id}")
 def delete_family(member_id: int, session: Session = Depends(get_db)) -> dict:
     member = _get_member(session, member_id)
+    if member.name.strip().lower() == "jivhesh" or member.relation.strip().lower() in ("you", "self"):
+        raise ApiProblem(
+            "cannot_delete_self",
+            "You cannot remove yourself from the family list.",
+            status=400,
+        )
     session.delete(member)  # messages cascade, reminders keep row with person NULL
     session.commit()
     return {"deleted": True, "id": member_id}
@@ -181,6 +243,14 @@ def create_reminder(payload: ReminderCreate, session: Session = Depends(get_db))
     due_at = payload.due_at
     if due_at.tzinfo is None:
         due_at = due_at.replace(tzinfo=timezone.utc)
+    else:
+        due_at = due_at.astimezone(timezone.utc)
+    if due_at <= utcnow():
+        raise ApiProblem(
+            "reminder_past_time",
+            "Please choose a future date and time for this reminder.",
+            status=400,
+        )
     reminder = Reminder(
         title=payload.title.strip(),
         person_id=payload.person_id,
@@ -198,7 +268,31 @@ def patch_reminder(
     reminder = session.get(Reminder, reminder_id)
     if reminder is None:
         raise ApiProblem("reminder_not_found", "Reminder not found.")
-    reminder.done = payload.done
+    fields = payload.model_fields_set
+    if "done" in fields and payload.done is not None:
+        reminder.done = payload.done
+    if "title" in fields and payload.title is not None:
+        clean_title = payload.title.strip()
+        if not clean_title:
+            raise ApiProblem("invalid_title", "Reminder title cannot be empty.", status=400)
+        reminder.title = clean_title
+    if "person_id" in fields:
+        if payload.person_id is not None:
+            _get_member(session, payload.person_id)
+        reminder.person_id = payload.person_id
+    if "due_at" in fields and payload.due_at is not None:
+        new_due = payload.due_at
+        if new_due.tzinfo is None:
+            new_due = new_due.replace(tzinfo=timezone.utc)
+        else:
+            new_due = new_due.astimezone(timezone.utc)
+        if new_due <= utcnow():
+            raise ApiProblem(
+                "reminder_past_time",
+                "Please choose a future date and time for this reminder.",
+                status=400,
+            )
+        reminder.due_at = new_due
     session.commit()
     return reminder_out(reminder)
 

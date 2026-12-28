@@ -681,12 +681,12 @@ def test_empty_reply_retries_then_uses_clarification_fallback(monkeypatch, tmp_p
     monkeypatch.setattr(httpx.AsyncClient, "post", fake_post)
     resp = client.post(
         "/api/intent",
-        json={"text": "Kal yaad dilana", "language": "hi-IN"},
+        json={"text": "Kal dawai yaad dilana", "language": "hi-IN"},
     )
     assert resp.status_code == 200
     body = resp.json()
     assert calls["n"] == 2
-    assert body["reply_text"] == "थोड़ा स्पष्ट बताइए, क्या और कब याद दिलाना है?"
+    assert "थोड़ा स्पष्ट बताइए" in body["reply_text"]
     assert body["needs_clarification"] is True
     assert body["created"] is None
 
@@ -724,7 +724,7 @@ def test_empty_reply_uses_retry_when_second_attempt_non_empty(monkeypatch, tmp_p
     monkeypatch.setattr(httpx.AsyncClient, "post", fake_post)
     resp = client.post(
         "/api/intent",
-        json={"text": "Kal yaad dilana", "language": "hi-IN"},
+        json={"text": "Kal dawai yaad dilana", "language": "hi-IN"},
     )
     assert resp.status_code == 200
     assert calls["n"] == 2

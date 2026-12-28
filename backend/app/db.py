@@ -55,6 +55,13 @@ class Reminder(Base):
     )
 
 
+class AppMeta(Base):
+    __tablename__ = "app_meta"
+
+    key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    value: Mapped[str] = mapped_column(String(255), default="")
+
+
 class Message(Base):
     __tablename__ = "messages"
 
