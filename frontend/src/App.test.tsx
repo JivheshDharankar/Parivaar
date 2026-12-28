@@ -671,3 +671,47 @@ describe("Parivaar Day 3 — Mayura translation & Reply Bridge", () => {
     });
   });
 });
+
+describe("Parivaar Day 4 — Clean demo seed & upcoming separation", () => {
+  it("hides past reminders from Home upcoming card and separates them in Reminders view", async () => {
+    const state = seedState();
+    state.reminders.push(
+      {
+        id: 201,
+        title: "पुरानी बात",
+        person_id: 1,
+        due_at: new Date(Date.now() - 86_400_000).toISOString(),
+        done: false,
+        created_at: daysAgo(2),
+      },
+      {
+        id: 202,
+        title: "कल सुबह वॉक",
+        person_id: 2,
+        due_at: new Date(Date.now() + 86_400_000).toISOString(),
+        done: false,
+        created_at: daysAgo(0),
+      },
+    );
+    installApi(state);
+    render(<App />);
+
+    // Home upcoming card shows ONLY future reminder, never past reminder
+    expect(await screen.findByText("कल सुबह वॉक")).toBeInTheDocument();
+    expect(screen.queryByText("पुरानी बात")).not.toBeInTheDocument();
+
+    // Reminders view separates Upcoming vs Past / Done clearly
+    fireEvent.click(screen.getAllByRole("button", { name: /रिमाइंडर/ })[0]);
+    expect(await screen.findByText("आने वाले रिमाइंडर")).toBeInTheDocument();
+    expect(screen.getByText("पिछले / पूरे हुए")).toBeInTheDocument();
+    expect(screen.getByText("कल सुबह वॉक")).toBeInTheDocument();
+    expect(screen.getByText("पुरानी बात")).toBeInTheDocument();
+  });
+
+  it("renders honest warm empty states when reminders and messages are empty", async () => {
+    installApi(seedState());
+    render(<App />);
+    expect(await screen.findByText("अभी कोई रिमाइंडर नहीं है")).toBeInTheDocument();
+    expect(screen.getByText("अभी कोई संदेश नहीं है")).toBeInTheDocument();
+  });
+});

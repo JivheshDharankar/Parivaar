@@ -82,7 +82,7 @@ def normalize_database_url(url: str) -> str:
 
 
 class Database:
-    def __init__(self, url: str):
+    def __init__(self, url: str, *, seed_demo: bool = True):
         url = normalize_database_url(url)
         connect_args = {"check_same_thread": False} if url.startswith("sqlite") else {}
         self.engine = create_engine(url, connect_args=connect_args, pool_pre_ping=True)
@@ -95,6 +95,7 @@ class Database:
                 cursor.close()
 
         self.session_factory = sessionmaker(bind=self.engine, expire_on_commit=False)
+        self.seed_demo = seed_demo
         self._initialized = False
 
     def session(self) -> Session:
@@ -120,36 +121,8 @@ class Database:
             return
         Base.metadata.create_all(self.engine)
         self._ensure_message_translation_columns()
+        from .seed import seed_demo_data
+
         with self.session_factory() as session:
-            if session.query(FamilyMember).count() == 0:
-                now = utcnow()
-                session.add_all(
-                    [
-                        FamilyMember(
-                            name="Mummy",
-                            relation="Mother",
-                            language="hi-IN",
-                            last_talked_at=now - timedelta(days=3),
-                        ),
-                        FamilyMember(
-                            name="Papa",
-                            relation="Father",
-                            language="mr-IN",
-                            last_talked_at=now - timedelta(days=1),
-                        ),
-                        FamilyMember(
-                            name="Dadi",
-                            relation="Grandmother",
-                            language="hi-IN",
-                            last_talked_at=now - timedelta(days=7),
-                        ),
-                        FamilyMember(
-                            name="Jivhesh",
-                            relation="You",
-                            language="en-IN",
-                            last_talked_at=now,
-                        ),
-                    ]
-                )
-                session.commit()
+            seed_demo_data(session, include_demo_items=self.seed_demo)
         self._initialized = True

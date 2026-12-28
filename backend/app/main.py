@@ -15,7 +15,7 @@ settings = get_settings()
 client = SarvamClient(settings)
 
 app = FastAPI(title="Parivaar — Family Voice Assistant", version="0.2.0")
-app.state.database = Database(settings.database_url)
+app.state.database = Database(settings.database_url, seed_demo=settings.seed_demo)
 app.include_router(crud_router)
 app.add_exception_handler(ApiProblem, api_problem_handler)
 

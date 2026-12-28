@@ -49,10 +49,18 @@ async function parseOrThrow<T>(resp: Response): Promise<T> {
   return data as T;
 }
 
+export const API_BASE = (import.meta.env.VITE_API_BASE_URL ?? "")
+  .trim()
+  .replace(/\/+$/, "");
+
+function apiUrl(path: string): string {
+  return API_BASE ? `${API_BASE}${path}` : path;
+}
+
 export async function transcribeAudio(blob: Blob): Promise<Transcript> {
   const form = new FormData();
   form.append("file", blob, "recording.webm");
-  const resp = await fetch("/api/transcribe", { method: "POST", body: form });
+  const resp = await fetch(apiUrl("/api/transcribe"), { method: "POST", body: form });
   return parseOrThrow<Transcript>(resp);
 }
 
@@ -60,7 +68,7 @@ export async function speakText(
   text: string,
   languageCode: string,
 ): Promise<Speech> {
-  const resp = await fetch("/api/speak", {
+  const resp = await fetch(apiUrl("/api/speak"), {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ text, language_code: languageCode }),
@@ -72,7 +80,7 @@ export async function parseIntent(
   text: string,
   language: string,
 ): Promise<IntentResponse> {
-  const resp = await fetch("/api/intent", {
+  const resp = await fetch(apiUrl("/api/intent"), {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ text, language }),
@@ -124,7 +132,7 @@ export interface Translation {
 }
 
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
-  const resp = await fetch(url, {
+  const resp = await fetch(apiUrl(url), {
     headers: { "Content-Type": "application/json" },
     ...init,
   });

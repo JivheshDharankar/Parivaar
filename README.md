@@ -2,6 +2,8 @@
 
 **Sarvam Year-End Hackathon · Track: Resolution — Call Family More**
 
+> **Live demo:** _TBD — link will be added once Netlify + Render deployment is live._
+
 Parents and grandparents speak Hindi, Marathi, or Hinglish. Parivaar listens,
 sets medicine / walk / bill reminders, takes voice messages for family with
 translation both ways, nudges you to call when it's been a while — and replies
@@ -91,15 +93,42 @@ a soft chime WAV reply, proving the full loop without spending API credits.
 | `POST /api/messages/{id}/translate` | Translate an existing stored message to English (idempotent) |
 
 Storage: SQLAlchemy — SQLite (`backend/parivaar.db`) locally when
-`DATABASE_URL` is unset/commented out, PostgreSQL on Neon in production.
+`DATABASE_URL` is unset/empty, PostgreSQL on Neon in production.
+
+### Clean demo seed (idempotent & safe)
+
+On startup (`PARIVAAR_SEED_DEMO=1`, default), each table is seeded **only when empty**:
+- 4 family members (`Mummy`, `Papa`, `Dadi`, `Jivhesh`) with realistic `last_talked_at` offsets
+- 3 **upcoming** reminders computed relative to `now` in Asia/Kolkata (`IST`), never hardcoded past dates
+- 3 warm messages with English translations
+
+Restarting against a database with real rows never wipes or duplicates data. To explicitly reset local demo data:
+
+```bash
+cd backend && .venv/bin/python -m app.seed --confirm-reset-demo
+```
+
+## Deploy (Netlify + Render + Neon)
+
+1. **Neon (PostgreSQL)** — create a database and copy its connection string (with `?sslmode=require`).
+2. **Render (Backend Web Service)** — Root Directory: `backend`, Runtime: Python (`backend/runtime.txt` pins `3.13.0`).
+   - Build command: `pip install -r requirements.txt`
+   - Start command: `uvicorn app.main:app --host 0.0.0.0 --port $PORT`
+   - Env vars (names only): `DATABASE_URL`, `SARVAM_API_KEY`, `SARVAM_MOCK` (`0` for real API, `1` for demo mock), `CORS_ORIGINS` (your Netlify URL), `PARIVAAR_SEED_DEMO` (`1`)
+   - _Cold-start note:_ On Render's free tier, the first load after idle may take **~30–60 seconds** while the backend wakes up.
+3. **Netlify (Frontend Site)** — Base directory: `frontend`.
+   - Build command: `npm run build`
+   - Publish directory: `dist`
+   - Env var (name only): `VITE_API_BASE_URL` (your Render service URL, no trailing slash)
+   - SPA redirects are already configured via `frontend/public/_redirects` (`/* /index.html 200`).
 
 ## Tests & build
 
 ```bash
-# Backend (45 tests — hermetic via PARIVAAR_DISABLE_DOTENV=1 in conftest.py)
+# Backend (50 tests — hermetic via PARIVAAR_DISABLE_DOTENV=1 and PARIVAAR_SEED_DEMO=0 in conftest.py)
 cd backend && .venv/bin/pip install -r requirements-dev.txt && .venv/bin/python -m pytest -q
 
-# Frontend (21 tests + production build)
+# Frontend (23 tests + production build)
 cd frontend && npm test && npm run build
 ```
 
@@ -132,7 +161,7 @@ cd frontend && npm test && npm run build
 - **25 Dec (Day 1)** — Core voice loop (Saaras v4 → Bulbul v4 Flash), Family/Reminders/Messages CRUD, polished trilingual responsive UI ✅
 - **26 Dec (Day 2)** — Sarvam 105B intent parsing with Structured Outputs → real reminders/messages/last-called answers + spoken confirmation ✅
 - **27 Dec (Day 3)** — Mayura `modern-colloquial` two-way translation on messages + English → Hindi/Marathi Reply Bridge spoken via Bulbul ✅
-- **28 Dec (Day 4)** — Elder-friendly polish, error handling, deploy live link
+- **28 Dec (Day 4)** — Clean relative-time IST demo seed, past/upcoming separation, Netlify/Render/Neon deploy config, stranger-eye checkup
 - **29 Dec (Day 5)** — Demo video, final verification, submit
 
 ## Scope guardrails

@@ -116,6 +116,7 @@ const STRINGS = {
     markDone: "हो गया",
     viewAll: "सभी देखें",
     upcoming: "आने वाले रिमाइंडर",
+    pastOrDone: "पिछले / पूरे हुए",
     latestMessages: "ताज़ा संदेश",
     addMember: "परिवार में जोड़ें",
     memberName: "नाम",
@@ -212,6 +213,7 @@ const STRINGS = {
     markDone: "झालं",
     viewAll: "सर्व पहा",
     upcoming: "येणारे रिमाइंडर",
+    pastOrDone: "मागील / पूर्ण",
     latestMessages: "ताजे संदेश",
     addMember: "कुटुंबात जोडा",
     memberName: "नाव",
@@ -308,6 +310,7 @@ const STRINGS = {
     markDone: "Done",
     viewAll: "View all",
     upcoming: "Upcoming reminders",
+    pastOrDone: "Past / Done",
     latestMessages: "Latest messages",
     addMember: "Add to family",
     memberName: "Name",
@@ -438,6 +441,7 @@ function lastSpokePhrase(iso: string | null, lang: UiLang): string {
 
 function formatDue(iso: string, lang: UiLang): string {
   return new Intl.DateTimeFormat(LOCALE[lang], {
+    timeZone: "Asia/Kolkata",
     weekday: "short",
     day: "numeric",
     month: "short",
@@ -704,13 +708,12 @@ export default function App() {
   const insightDays = insightMember ? daysSince(insightMember.last_talked_at) : null;
   const insightNeedsCall = insightMember !== null && (insightDays === null || insightDays >= 1);
 
-  const upcomingReminders = useMemo(
-    () =>
-      reminders
-        .filter((r) => !r.done)
-        .sort((a, b) => +new Date(a.due_at) - +new Date(b.due_at)),
-    [reminders],
-  );
+  const upcomingReminders = useMemo(() => {
+    const nowMs = Date.now();
+    return reminders
+      .filter((r) => !r.done && +new Date(r.due_at) >= nowMs)
+      .sort((a, b) => +new Date(a.due_at) - +new Date(b.due_at));
+  }, [reminders]);
   const latestMessages = useMemo(
     () => [...messages].sort((a, b) => b.id - a.id).slice(0, 3),
     [messages],
@@ -1857,9 +1860,13 @@ function RemindersView({
   const [due, setDue] = useState(defaultDueValue());
   const [saving, setSaving] = useState(false);
 
-  const sorted = [...reminders].sort(
-    (a, b) => Number(a.done) - Number(b.done) || +new Date(a.due_at) - +new Date(b.due_at),
-  );
+  const nowMs = Date.now();
+  const upcomingList = reminders
+    .filter((r) => !r.done && +new Date(r.due_at) >= nowMs)
+    .sort((a, b) => +new Date(a.due_at) - +new Date(b.due_at));
+  const pastOrDoneList = reminders
+    .filter((r) => r.done || +new Date(r.due_at) < nowMs)
+    .sort((a, b) => Number(a.done) - Number(b.done) || +new Date(b.due_at) - +new Date(a.due_at));
 
   async function add(e: React.FormEvent) {
     e.preventDefault();
@@ -1962,52 +1969,106 @@ function RemindersView({
 
       {loading ? (
         <CardSkeleton label={t.loading} rows={3} />
-      ) : sorted.length === 0 ? (
+      ) : upcomingList.length === 0 && pastOrDoneList.length === 0 ? (
         <EmptyState icon={<BellIcon className="h-7 w-7" />} title={t.remindersEmpty} sub={t.remindersEmptySub} tone="amber" />
       ) : (
-        <ul className="mt-6 flex flex-col gap-3">
-          {sorted.map((r) => {
-            const person = memberById(r.person_id);
-            return (
-              <li
-                key={r.id}
-                className={`glass flex items-center gap-4 rounded-3xl px-5 py-4 shadow-card transition ${r.done ? "opacity-55" : ""}`}
-              >
-                <button
-                  type="button"
-                  role="checkbox"
-                  aria-checked={r.done}
-                  aria-label={`${t.markDone}: ${r.title}`}
-                  onClick={() => void toggle(r)}
-                  className={`flex h-12 w-12 shrink-0 items-center justify-center rounded-full border-2 transition active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-glow ${
-                    r.done
-                      ? "border-pine bg-pine text-night"
-                      : "border-white/30 text-transparent hover:border-amber-glow"
-                  }`}
-                >
-                  <CheckIcon className="h-6 w-6" />
-                </button>
-                <div className="min-w-0 flex-1">
-                  <p className={`text-xl font-bold leading-snug text-white ${r.done ? "line-through" : ""}`}>
-                    {r.title}
-                  </p>
-                  <p className="mt-0.5 text-base text-ink-muted">
-                    {formatDue(r.due_at, uiLang)}
-                    {person ? ` · ${displayName(person, uiLang)}` : ` · ${t.everyone}`}
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  aria-label={`${t.delete}: ${r.title}`}
-                  onClick={() => void remove(r)}
-                  className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full text-white/60 transition hover:bg-rose-500/15 hover:text-rose-300 active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-400"
-                >
-                  <TrashIcon />
-                </button>
-              </li>
-            );
-          })}
-        </ul>
+        <div className="mt-6 flex flex-col gap-6">
+          <div>
+            <p className={`text-ink-muted ${eyebrowCls(uiLang)}`}>{t.upcoming}</p>
+            {upcomingList.length === 0 ? (
+              <div className="mt-3">
+                <EmptyState icon={<BellIcon className="h-7 w-7" />} title={t.remindersEmpty} sub={t.remindersEmptySub} tone="amber" />
+              </div>
+            ) : (
+              <ul className="mt-3 flex flex-col gap-3">
+                {upcomingList.map((r) => {
+                  const person = memberById(r.person_id);
+                  return (
+                    <li
+                      key={r.id}
+                      className="glass flex items-center gap-4 rounded-3xl px-5 py-4 shadow-card transition"
+                    >
+                      <button
+                        type="button"
+                        role="checkbox"
+                        aria-checked={r.done}
+                        aria-label={`${t.markDone}: ${r.title}`}
+                        onClick={() => void toggle(r)}
+                        className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full border-2 border-white/30 text-transparent transition hover:border-amber-glow active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-glow"
+                      >
+                        <CheckIcon className="h-6 w-6" />
+                      </button>
+                      <div className="min-w-0 flex-1">
+                        <p className="text-xl font-bold leading-snug text-white">{r.title}</p>
+                        <p className="mt-0.5 text-base text-ink-muted">
+                          {formatDue(r.due_at, uiLang)}
+                          {person ? ` · ${displayName(person, uiLang)}` : ` · ${t.everyone}`}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        aria-label={`${t.delete}: ${r.title}`}
+                        onClick={() => void remove(r)}
+                        className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full text-white/60 transition hover:bg-rose-500/15 hover:text-rose-300 active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-400"
+                      >
+                        <TrashIcon />
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </div>
+
+          {pastOrDoneList.length > 0 && (
+            <div>
+              <p className={`text-ink-muted ${eyebrowCls(uiLang)}`}>{t.pastOrDone}</p>
+              <ul className="mt-3 flex flex-col gap-3">
+                {pastOrDoneList.map((r) => {
+                  const person = memberById(r.person_id);
+                  return (
+                    <li
+                      key={r.id}
+                      className="glass flex items-center gap-4 rounded-3xl px-5 py-4 opacity-60 shadow-card transition"
+                    >
+                      <button
+                        type="button"
+                        role="checkbox"
+                        aria-checked={r.done}
+                        aria-label={`${t.markDone}: ${r.title}`}
+                        onClick={() => void toggle(r)}
+                        className={`flex h-12 w-12 shrink-0 items-center justify-center rounded-full border-2 transition active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-glow ${
+                          r.done
+                            ? "border-pine bg-pine text-night"
+                            : "border-white/30 text-transparent hover:border-amber-glow"
+                        }`}
+                      >
+                        <CheckIcon className="h-6 w-6" />
+                      </button>
+                      <div className="min-w-0 flex-1">
+                        <p className={`text-xl font-bold leading-snug text-white ${r.done ? "line-through" : ""}`}>
+                          {r.title}
+                        </p>
+                        <p className="mt-0.5 text-base text-ink-muted">
+                          {formatDue(r.due_at, uiLang)}
+                          {person ? ` · ${displayName(person, uiLang)}` : ` · ${t.everyone}`}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        aria-label={`${t.delete}: ${r.title}`}
+                        onClick={() => void remove(r)}
+                        className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full text-white/60 transition hover:bg-rose-500/15 hover:text-rose-300 active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-400"
+                      >
+                        <TrashIcon />
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            </div>
+          )}
+        </div>
       )}
     </section>
   );
