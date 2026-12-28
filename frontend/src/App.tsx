@@ -102,6 +102,9 @@ const STRINGS = {
     replyBridgeLang: "किस भाषा में?",
     replyBridgeTranslate: "अनुवाद करें",
     replyBridgeSpeak: "बोलकर सुनें",
+    replyBridgeLoading: "आवाज़ बन रही है…",
+    replyBridgePlaying: "चल रहा है…",
+    replyBridgeSpeakError: "आवाज़ चल नहीं पाई। फिर कोशिश करें।",
     replyBridgeNote: "केवल पूर्वावलोकन — परिवार कोई असली कॉल या संदेश नहीं भेजता।",
     loading: "लोड हो रहा है…",
     loadError: "जानकारी नहीं मिल पाई। सर्वर चालू है या नहीं, देखकर फिर कोशिश करें।",
@@ -199,6 +202,9 @@ const STRINGS = {
     replyBridgeLang: "कोणत्या भाषेत?",
     replyBridgeTranslate: "भाषांतर करा",
     replyBridgeSpeak: "बोलून ऐका",
+    replyBridgeLoading: "आवाज तयार होत आहे…",
+    replyBridgePlaying: "सुरू आहे…",
+    replyBridgeSpeakError: "आवाज सुरू होऊ शकला नाही. पुन्हा प्रयत्न करा.",
     replyBridgeNote: "फक्त पूर्वावलोकन — परिवार कोणताही खरा कॉल किंवा संदेश पाठवत नाही.",
     loading: "लोड होत आहे…",
     loadError: "माहिती मिळाली नाही. सर्व्हर सुरू आहे का पहा आणि पुन्हा प्रयत्न करा.",
@@ -296,6 +302,9 @@ const STRINGS = {
     replyBridgeLang: "Translate to",
     replyBridgeTranslate: "Translate",
     replyBridgeSpeak: "Speak",
+    replyBridgeLoading: "Loading audio…",
+    replyBridgePlaying: "Playing…",
+    replyBridgeSpeakError: "Couldn't play audio. Please try again.",
     replyBridgeNote: "Preview only — Parivaar does not send real messages or place calls.",
     loading: "Loading…",
     loadError: "Couldn't load your family info. Check the server is running and try again.",
@@ -736,6 +745,9 @@ export default function App() {
 
   function goToView(id: SectionId) {
     setView(id);
+    if (typeof window !== "undefined") {
+      window.scrollTo({ top: 0 });
+    }
     if (typeof window !== "undefined") window.scrollTo({ top: 0, behavior: "smooth" });
   }
 
@@ -1425,7 +1437,7 @@ function HomeView(p: HomeProps) {
   return (
     <>
       {/* ----- Center stage ----- */}
-      <section className="flex flex-col items-center text-center">
+      <section className="flex scroll-mt-24 flex-col items-center text-center">
         <div className="rise-in relative">
           <span
             aria-hidden
@@ -1859,6 +1871,7 @@ function RemindersView({
   const [personId, setPersonId] = useState<string>("");
   const [due, setDue] = useState(defaultDueValue());
   const [saving, setSaving] = useState(false);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<number | null>(null);
 
   const nowMs = Date.now();
   const upcomingList = reminders
@@ -1901,6 +1914,7 @@ function RemindersView({
     try {
       await deleteReminder(r.id);
       setReminders((prev) => prev.filter((x) => x.id !== r.id));
+      setConfirmDeleteId(null);
     } catch (err) {
       onError(err);
     }
@@ -1986,7 +2000,7 @@ function RemindersView({
                   return (
                     <li
                       key={r.id}
-                      className="glass flex items-center gap-4 rounded-3xl px-5 py-4 shadow-card transition"
+                      className="glass flex flex-wrap items-center gap-4 rounded-3xl px-5 py-4 shadow-card transition sm:flex-nowrap"
                     >
                       <button
                         type="button"
@@ -2005,14 +2019,34 @@ function RemindersView({
                           {person ? ` · ${displayName(person, uiLang)}` : ` · ${t.everyone}`}
                         </p>
                       </div>
-                      <button
-                        type="button"
-                        aria-label={`${t.delete}: ${r.title}`}
-                        onClick={() => void remove(r)}
-                        className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full text-white/60 transition hover:bg-rose-500/15 hover:text-rose-300 active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-400"
-                      >
-                        <TrashIcon />
-                      </button>
+                      {confirmDeleteId === r.id ? (
+                        <div className="flex w-full shrink-0 flex-wrap items-center justify-end gap-2 sm:w-auto">
+                          <span className="text-sm font-semibold text-rose-200">{t.confirmRemove}</span>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteId(null)}
+                            className="min-h-11 rounded-full bg-white/10 px-3.5 text-sm font-bold text-white hover:bg-white/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-glow"
+                          >
+                            {t.cancel}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void remove(r)}
+                            className="min-h-11 rounded-full bg-rose-500 px-3.5 text-sm font-bold text-white hover:bg-rose-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-300"
+                          >
+                            {t.delete}
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          aria-label={`${t.delete}: ${r.title}`}
+                          onClick={() => setConfirmDeleteId(r.id)}
+                          className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full text-white/60 transition hover:bg-rose-500/15 hover:text-rose-300 active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-400"
+                        >
+                          <TrashIcon />
+                        </button>
+                      )}
                     </li>
                   );
                 })}
@@ -2029,7 +2063,7 @@ function RemindersView({
                   return (
                     <li
                       key={r.id}
-                      className="glass flex items-center gap-4 rounded-3xl px-5 py-4 opacity-60 shadow-card transition"
+                      className="glass flex flex-wrap items-center gap-4 rounded-3xl px-5 py-4 opacity-60 shadow-card transition sm:flex-nowrap"
                     >
                       <button
                         type="button"
@@ -2054,14 +2088,34 @@ function RemindersView({
                           {person ? ` · ${displayName(person, uiLang)}` : ` · ${t.everyone}`}
                         </p>
                       </div>
-                      <button
-                        type="button"
-                        aria-label={`${t.delete}: ${r.title}`}
-                        onClick={() => void remove(r)}
-                        className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full text-white/60 transition hover:bg-rose-500/15 hover:text-rose-300 active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-400"
-                      >
-                        <TrashIcon />
-                      </button>
+                      {confirmDeleteId === r.id ? (
+                        <div className="flex w-full shrink-0 flex-wrap items-center justify-end gap-2 sm:w-auto">
+                          <span className="text-sm font-semibold text-rose-200">{t.confirmRemove}</span>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteId(null)}
+                            className="min-h-11 rounded-full bg-white/10 px-3.5 text-sm font-bold text-white hover:bg-white/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-glow"
+                          >
+                            {t.cancel}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void remove(r)}
+                            className="min-h-11 rounded-full bg-rose-500 px-3.5 text-sm font-bold text-white hover:bg-rose-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-300"
+                          >
+                            {t.delete}
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          aria-label={`${t.delete}: ${r.title}`}
+                          onClick={() => setConfirmDeleteId(r.id)}
+                          className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full text-white/60 transition hover:bg-rose-500/15 hover:text-rose-300 active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-400"
+                        >
+                          <TrashIcon />
+                        </button>
+                      )}
                     </li>
                   );
                 })}
@@ -2117,8 +2171,9 @@ function MessagesView({
   const [bridgeTarget, setBridgeTarget] = useState<"hi-IN" | "mr-IN">("mr-IN");
   const [bridgeResult, setBridgeResult] = useState("");
   const [bridgeLoading, setBridgeLoading] = useState(false);
-  const [bridgeSpeaking, setBridgeSpeaking] = useState(false);
+  const [bridgeSpeakState, setBridgeSpeakState] = useState<"idle" | "loading" | "playing" | "error">("idle");
   const [bridgeError, setBridgeError] = useState<string | null>(null);
+  const bridgeSpeaking = bridgeSpeakState === "loading";
 
   async function handleTranslateMessage(m: FamilyMessage) {
     setTranslatingIds((prev) => ({ ...prev, [m.id]: true }));
@@ -2156,16 +2211,22 @@ function MessagesView({
   }
 
   async function handleBridgeSpeak() {
-    if (!bridgeResult || bridgeSpeaking) return;
-    setBridgeSpeaking(true);
+    if (!bridgeResult || bridgeSpeakState === "loading") return;
+    setBridgeSpeakState("loading");
     setBridgeError(null);
     try {
       const speech = await speakText(bridgeResult, bridgeTarget);
-      playBase64Audio(speech.audio_base64, speech.audio_format);
-    } catch (err) {
-      setBridgeError(err instanceof Error ? err.message : t.errorTitle);
-    } finally {
-      setBridgeSpeaking(false);
+      const audio = new Audio(`data:audio/${speech.audio_format || "wav"};base64,${speech.audio_base64}`);
+      audio.onended = () => setBridgeSpeakState("idle");
+      audio.onerror = () => {
+        setBridgeSpeakState("error");
+        setBridgeError(t.replyBridgeSpeakError);
+      };
+      setBridgeSpeakState("playing");
+      await audio.play();
+    } catch {
+      setBridgeSpeakState("error");
+      setBridgeError(t.replyBridgeSpeakError);
     }
   }
 
@@ -2461,8 +2522,20 @@ function MessagesView({
               onClick={() => void handleBridgeSpeak()}
               className="mt-3 inline-flex min-h-12 items-center gap-2 rounded-full bg-gradient-to-r from-saffron to-rose-500 px-5 text-base font-bold text-white shadow-lg shadow-saffron/25 transition hover:brightness-110 active:scale-95 disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-glow"
             >
-              {bridgeSpeaking ? <SpinnerIcon className="h-5 w-5" /> : <PlayIcon />}
-              {t.replyBridgeSpeak}
+              {bridgeSpeakState === "loading" ? (
+                <SpinnerIcon className="h-5 w-5" />
+              ) : bridgeSpeakState === "playing" ? (
+                <Waveform />
+              ) : (
+                <PlayIcon />
+              )}
+              {bridgeSpeakState === "loading"
+                ? t.replyBridgeLoading
+                : bridgeSpeakState === "playing"
+                  ? t.replyBridgePlaying
+                  : bridgeSpeakState === "error"
+                    ? t.retry
+                    : t.replyBridgeSpeak}
             </button>
           </div>
         )}

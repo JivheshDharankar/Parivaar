@@ -284,6 +284,8 @@ describe("Parivaar views and CRUD", () => {
     );
 
     fireEvent.click(screen.getByRole("button", { name: /हटाएँ: दवाई लेना/ }));
+    expect(await screen.findByText("पक्का हटाएँ?")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /^हटाएँ$/ }));
     await waitFor(() => expect(screen.queryByText("दवाई लेना")).not.toBeInTheDocument());
     expect(screen.getByText("अभी कोई रिमाइंडर नहीं है")).toBeInTheDocument();
   });
@@ -713,5 +715,44 @@ describe("Parivaar Day 4 — Clean demo seed & upcoming separation", () => {
     render(<App />);
     expect(await screen.findByText("अभी कोई रिमाइंडर नहीं है")).toBeInTheDocument();
     expect(screen.getByText("अभी कोई संदेश नहीं है")).toBeInTheDocument();
+  });
+
+  it("Reply Bridge Speak button shows honest error + retry if audio playback fails", async () => {
+    const { fetchMock } = installApi();
+    const original = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (url === "/api/translate" && init?.method === "POST") {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            translated_text: "मी चष्मा आणतो",
+            source_language: "en-IN",
+            target_language: "mr-IN",
+            mock: true,
+          }),
+        };
+      }
+      if (url === "/api/speak" && init?.method === "POST") {
+        return {
+          ok: false,
+          status: 502,
+          json: async () => ({ error: { code: "tts_failed", message: "TTS failed" } }),
+        };
+      }
+      return original(url, init);
+    });
+
+    render(<App />);
+    await screen.findAllByText("मम्मी");
+    fireEvent.click(screen.getAllByRole("button", { name: /संदेश/ })[0]);
+
+    const bridgeInput = await screen.findByLabelText(/Reply Bridge/);
+    fireEvent.change(bridgeInput, { target: { value: "I will bring your reading glasses" } });
+    fireEvent.click(within(bridgeInput.closest("form")!).getByRole("button", { name: /अनुवाद करें/ }));
+    expect(await screen.findByText("मी चष्मा आणतो")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /बोलकर सुनें/ }));
+    expect(await screen.findByText(/आवाज़ चल नहीं पाई/)).toBeInTheDocument();
   });
 });

@@ -594,7 +594,7 @@ class SarvamClient:
         last_exc: Exception | None = None
         for attempt in range(2):
             try:
-                async with httpx.AsyncClient(timeout=45) as client:
+                async with httpx.AsyncClient(timeout=20) as client:
                     resp = await client.post(
                         f"{API_BASE}/v2/chat/completions",
                         headers={"api-subscription-key": key},
@@ -692,62 +692,90 @@ class SarvamClient:
             }
 
         key = self._require_key()
-        payload = {
-            "input": cleaned,
-            "source_language_code": source_language,
-            "target_language_code": target_language,
-            "model": TRANSLATE_MODEL,
-            "mode": TRANSLATE_MODE,
-            "speaker_gender": "Male",
-        }
-        try:
-            async with httpx.AsyncClient(timeout=30) as client:
-                resp = await client.post(
-                    f"{API_BASE}/translate",
-                    headers={"api-subscription-key": key},
-                    json=payload,
+
+        def _leftover_english_words(s: str) -> int:
+            allowed = {"mummy", "papa", "dadi", "jivhesh", "am", "pm", "ist", "tv", "ok", "wi", "fi"}
+            words = re.findall(r"[A-Za-z]{2,}", s or "")
+            return sum(1 for w in words if w.lower() not in allowed)
+
+        async def _call_translate(mode: str) -> str:
+            payload = {
+                "input": cleaned,
+                "source_language_code": source_language,
+                "target_language_code": target_language,
+                "model": TRANSLATE_MODEL,
+                "mode": mode,
+                "speaker_gender": "Male",
+            }
+            try:
+                async with httpx.AsyncClient(timeout=20) as client:
+                    resp = await client.post(
+                        f"{API_BASE}/translate",
+                        headers={"api-subscription-key": key},
+                        json=payload,
+                    )
+            except httpx.TimeoutException as exc:
+                logger.error("Sarvam Mayura translate timed out (mode=%s)", mode)
+                raise SarvamError(
+                    code="translate_timeout",
+                    message="Translation timed out. Please try again.",
+                    status=504,
+                ) from exc
+            except httpx.HTTPError as exc:
+                logger.error("Sarvam Mayura translate network error (mode=%s)", mode)
+                raise SarvamError(
+                    code="translate_failed",
+                    message="Translation failed due to a network error.",
+                    status=502,
+                ) from exc
+
+            if resp.status_code != 200:
+                logger.error(
+                    "Sarvam Mayura translate failed: status=%s mode=%s",
+                    resp.status_code,
+                    mode,
                 )
-        except httpx.TimeoutException as exc:
-            logger.error("Sarvam Mayura translate timed out")
-            raise SarvamError(
-                code="translate_timeout",
-                message="Translation timed out. Please try again.",
-                status=504,
-            ) from exc
-        except httpx.HTTPError as exc:
-            logger.error("Sarvam Mayura translate network error")
-            raise SarvamError(
-                code="translate_failed",
-                message="Translation failed due to a network error.",
-                status=502,
-            ) from exc
+                raise SarvamError(
+                    code="translate_failed",
+                    message=f"Mayura translation failed ({resp.status_code}).",
+                    status=502,
+                    detail=resp.text[:1000],
+                )
 
-        if resp.status_code != 200:
-            logger.error("Sarvam Mayura translate failed: status=%s", resp.status_code)
-            raise SarvamError(
-                code="translate_failed",
-                message=f"Mayura translation failed ({resp.status_code}).",
-                status=502,
-                detail=resp.text[:1000],
-            )
+            try:
+                data = resp.json()
+                translated_val = (data.get("translated_text") or "").strip()
+            except ValueError as exc:
+                logger.error("Sarvam Mayura translate returned invalid JSON (mode=%s)", mode)
+                raise SarvamError(
+                    code="translate_invalid_response",
+                    message="Translation service returned an invalid response.",
+                    status=502,
+                ) from exc
 
-        try:
-            data = resp.json()
-            translated = (data.get("translated_text") or "").strip()
-        except ValueError as exc:
-            logger.error("Sarvam Mayura translate returned invalid JSON")
-            raise SarvamError(
-                code="translate_invalid_response",
-                message="Translation service returned an invalid response.",
-                status=502,
-            ) from exc
+            if not translated_val:
+                raise SarvamError(
+                    code="translate_empty",
+                    message="Mayura returned an empty translation.",
+                    status=502,
+                )
+            return translated_val
 
-        if not translated:
-            raise SarvamError(
-                code="translate_empty",
-                message="Mayura returned an empty translation.",
-                status=502,
-            )
+        translated = await _call_translate(TRANSLATE_MODE)
+
+        # If translating English -> Hindi/Marathi and modern-colloquial leaves
+        # English words/chunks behind (e.g. "reading glasses"), retry once with formal mode.
+        if (
+            source_language == "en-IN"
+            and target_language in ("hi-IN", "mr-IN")
+            and _leftover_english_words(translated) >= 1
+        ):
+            try:
+                formal = await _call_translate("formal")
+                if _leftover_english_words(formal) < _leftover_english_words(translated):
+                    translated = formal
+            except SarvamError:
+                pass
 
         return {
             "translated_text": translated,

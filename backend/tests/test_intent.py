@@ -189,7 +189,7 @@ def test_unknown_person_not_invented(monkeypatch, tmp_path):
     assert body["person_name"] is None
     assert body["needs_clarification"] is True
     assert body["created"] is None
-    assert "किसे भेजना है" in body["reply_text"]
+    assert "किसके लिए सेव करना है" in body["reply_text"]
     assert "Mummy" in body["reply_text"]
     assert client.get("/api/messages").json() == []
 

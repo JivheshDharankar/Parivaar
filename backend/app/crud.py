@@ -228,15 +228,36 @@ def list_messages(
 
 
 @router.post("/messages", status_code=201)
-def create_message(payload: MessageCreate, session: Session = Depends(get_db)) -> dict:
+async def create_message(
+    payload: MessageCreate,
+    request: Request,
+    session: Session = Depends(get_db),
+) -> dict:
     _get_member(session, payload.person_id)
-    # Day 3: Mayura translation of payload.body into the member's language
-    # will happen here before storing.
+    body = payload.body.strip()
+    source_lang = payload.language
+    translated_text: str | None = None
+    translated_from: str | None = None
+
+    # Auto-translate non-English messages to English via Mayura when available.
+    # Never lose a family message if translation fails.
+    sarvam = getattr(request.app.state, "sarvam_client", None)
+    if sarvam is not None and source_lang in ("hi-IN", "mr-IN"):
+        try:
+            tr = await sarvam.translate(body, source_lang, "en-IN")
+            translated_text = tr["translated_text"]
+            translated_from = source_lang
+        except Exception:
+            translated_text = None
+            translated_from = None
+
     message = Message(
         person_id=payload.person_id,
-        body=payload.body.strip(),
-        language=payload.language,
+        body=body,
+        language=source_lang,
         direction=payload.direction,
+        translated_text=translated_text,
+        translated_from=translated_from,
     )
     session.add(message)
     session.commit()

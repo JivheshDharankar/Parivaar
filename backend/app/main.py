@@ -1,5 +1,6 @@
 from datetime import datetime, timedelta, timezone
 import re
+import time
 
 from fastapi import FastAPI, File, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
@@ -9,6 +10,23 @@ from pydantic import BaseModel, Field
 from .config import get_settings
 from .crud import ApiProblem, api_problem_handler, message_out, router as crud_router
 from .db import Database, FamilyMember, Message, Reminder
+from .intent_guards import (
+    detect_unknown_person,
+    get_clarify_reply,
+    get_confirm_message_saved_reply,
+    get_confirm_reminder_reply,
+    get_invalid_time_reply,
+    get_negation_reply,
+    get_past_time_reply,
+    get_two_task_reply,
+    get_unknown_person_reply,
+    has_multiple_tasks,
+    is_negated,
+    looks_like_confirmation,
+    needs_language_fix,
+    resolve_ist_date,
+    resolve_reply_lang,
+)
 from .sarvam_client import IST, SarvamClient, SarvamError, now_ist
 
 settings = get_settings()
@@ -16,6 +34,7 @@ client = SarvamClient(settings)
 
 app = FastAPI(title="Parivaar — Family Voice Assistant", version="0.2.0")
 app.state.database = Database(settings.database_url, seed_demo=settings.seed_demo)
+app.state.sarvam_client = client
 app.include_router(crud_router)
 app.add_exception_handler(ApiProblem, api_problem_handler)
 
@@ -249,16 +268,59 @@ async def intent_action(payload: IntentRequest, request: Request) -> dict:
     database: Database = request.app.state.database
     current_ist = now_ist()
     current_utc = current_ist.astimezone(timezone.utc)
+    lang_key = resolve_reply_lang(payload.text, payload.language)
+    t_start = time.monotonic()
 
     with database.session() as session:
         members = session.query(FamilyMember).order_by(FamilyMember.id).all()
         family_names = [m.name for m in members]
 
+        # 1. Deterministic pre-model guards: negation & two-task utterances (0ms, zero hallucination)
+        if is_negated(payload.text):
+            return {
+                "intent": "unclear",
+                "person_name": None,
+                "task": None,
+                "remind_at_iso": None,
+                "message_text": None,
+                "reply_text": get_negation_reply(lang_key),
+                "needs_clarification": False,
+                "created": None,
+                "mock": settings.sarvam_mock,
+            }
+
+        if has_multiple_tasks(payload.text):
+            return {
+                "intent": "unclear",
+                "person_name": None,
+                "task": None,
+                "remind_at_iso": None,
+                "message_text": None,
+                "reply_text": get_two_task_reply(lang_key),
+                "needs_clarification": True,
+                "created": None,
+                "mock": settings.sarvam_mock,
+            }
+
+        unknown_in_text = detect_unknown_person(payload.text, family_names)
+        if unknown_in_text:
+            return {
+                "intent": "unclear",
+                "person_name": None,
+                "task": None,
+                "remind_at_iso": None,
+                "message_text": None,
+                "reply_text": get_unknown_person_reply(lang_key, unknown_in_text, family_names),
+                "needs_clarification": True,
+                "created": None,
+                "mock": settings.sarvam_mock,
+            }
+
         result, is_mock = await client.parse_intent(
             payload.text, payload.language, family_names, now=current_ist
         )
 
-        # Empty-reply & echo guard: retry once if reply_text is blank/whitespace
+        # Empty-reply & echo guard: retry once only if reply_text is blank/whitespace
         # or if general_question echoes the user verbatim; fall back if still bad.
         is_empty = not result.reply_text.strip()
         is_echo = (
@@ -279,7 +341,7 @@ async def intent_action(payload: IntentRequest, request: Request) -> dict:
                 result = retry_result
             else:
                 fallback = _reply_fallback(
-                    payload.language,
+                    lang_key,
                     retry_result.intent,
                     retry_result.needs_clarification or result.needs_clarification,
                 )
@@ -295,28 +357,26 @@ async def intent_action(payload: IntentRequest, request: Request) -> dict:
 
         if result.intent == "ask_last_called":
             if matched is not None:
-                reply_text = _last_called_reply(matched, payload.language, current_utc)
+                reply_text = _last_called_reply(matched, lang_key, current_utc)
                 needs_clarification = False
             else:
                 oldest = _oldest_family_member(members)
                 if oldest is not None:
                     safe_person_name = oldest.name
-                    reply_text = _recommend_call_reply(oldest, payload.language, current_utc)
+                    reply_text = _recommend_call_reply(oldest, lang_key, current_utc)
                     needs_clarification = False
                 else:
                     needs_clarification = True
-                    reply_text = (
-                        "अजून कुटुंबातील इतर कोणाचंही नाव जोडलेलं नाही."
-                        if payload.language.startswith("mr")
-                        else (
-                            "You haven't added any family members yet."
-                            if payload.language.startswith("en")
-                            else "अभी परिवार के किसी अन्य सदस्य का नाम नहीं जुड़ा है।"
-                        )
-                    )
+                    reply_text = {
+                        "mr": "अजून कुटुंबातील इतर कोणाचंही नाव जोडलेलं नाही.",
+                        "en": "You haven't added any family members yet.",
+                        "hi": "अभी परिवार के किसी अन्य सदस्य का नाम नहीं जुड़ा है।",
+                    }[lang_key]
 
         elif result.intent == "create_reminder":
-            if not needs_clarification and remind_at_iso and (result.task or "").strip():
+            # Reject raw-sentence titles or hallucinated reminder when task is blank
+            raw_task = (result.task or "").strip()
+            if not needs_clarification and remind_at_iso and raw_task:
                 try:
                     due_dt = datetime.fromisoformat(remind_at_iso)
                     if due_dt.tzinfo is None:
@@ -327,16 +387,20 @@ async def intent_action(payload: IntentRequest, request: Request) -> dict:
                 if due_dt is None:
                     needs_clarification = True
                     remind_at_iso = None
-                    reply_text = (
-                        "कृपया वेळ पुन्हा सांगा."
-                        if payload.language.startswith("mr")
-                        else "कृपया समय दोबारा बताइए।"
-                    )
+                    reply_text = get_invalid_time_reply(lang_key)
                 else:
-                    # Deterministic guard: if utterance explicitly says tomorrow but model
-                    # picked today's date in IST, advance by +1 day before past-time check.
                     due_ist = due_dt.astimezone(IST)
-                    if (
+                    # Deterministic IST date resolver: weekday names, next week,
+                    # today/tomorrow/day-after, and explicit dates never get mis-resolved.
+                    resolved_date = resolve_ist_date(payload.text, current_ist)
+                    if resolved_date is not None:
+                        due_ist = due_ist.replace(
+                            year=resolved_date.year,
+                            month=resolved_date.month,
+                            day=resolved_date.day,
+                        )
+                        remind_at_iso = due_ist.isoformat()
+                    elif (
                         _has_tomorrow_word(payload.text)
                         and due_ist.date() == current_ist.date()
                     ):
@@ -346,44 +410,46 @@ async def intent_action(payload: IntentRequest, request: Request) -> dict:
                     if due_ist.astimezone(timezone.utc) <= current_utc:
                         needs_clarification = True
                         remind_at_iso = None
-                        reply_text = (
-                            "ही वेळ निघून गेली आहे. पुढची कोणती वेळ लावायची?"
-                            if payload.language.startswith("mr")
-                            else "यह समय बीत चुका है। आगे का कौन सा समय लगाऊँ?"
-                        )
+                        reply_text = get_past_time_reply(lang_key)
                     else:
                         reminder = Reminder(
-                            title=result.task.strip(),
+                            title=raw_task,
                             person_id=matched.id if matched else None,
                             due_at=due_ist.astimezone(timezone.utc),
                         )
                         session.add(reminder)
                         session.commit()
                         created = {"type": "reminder", "id": reminder.id}
+                        # Enforce reply language matches input on confirmation
+                        if needs_language_fix(reply_text, lang_key):
+                            reply_text = get_confirm_reminder_reply(lang_key)
             else:
                 needs_clarification = True
+                remind_at_iso = None
+                if not reply_text.strip() or looks_like_confirmation(reply_text) or needs_language_fix(reply_text, lang_key):
+                    reply_text = get_clarify_reply(lang_key)
 
         elif result.intent == "send_message":
             if matched is None:
                 needs_clarification = True
                 names = ", ".join(family_names) if family_names else ""
-                if payload.language.startswith("mr"):
+                if lang_key == "mr":
                     reply_text = (
-                        f"हा संदेश कोणाला पाठवायचा आहे? कुटुंबात: {names}."
+                        f"हा संदेश कोणाला जतन करायचा आहे? कुटुंबात: {names}."
                         if names
-                        else "हा संदेश कोणाला पाठवायचा आहे?"
+                        else "हा संदेश कोणाला जतन करायचा आहे?"
                     )
-                elif payload.language.startswith("en"):
+                elif lang_key == "en":
                     reply_text = (
-                        f"Who should I send this message to? Your family members are: {names}."
+                        f"Who should I save this message for? Family members: {names}."
                         if names
-                        else "Who should I send this message to?"
+                        else "Who should I save this message for?"
                     )
                 else:
                     reply_text = (
-                        f"यह संदेश किसे भेजना है? परिवार में: {names}।"
+                        f"यह संदेश किसके लिए सेव करना है? परिवार में: {names}।"
                         if names
-                        else "यह संदेश किसे भेजना है?"
+                        else "यह संदेश किसके लिए सेव करना है?"
                     )
             elif not needs_clarification and (result.message_text or "").strip():
                 msg_lang = _normalize_lang(payload.language)
@@ -410,13 +476,36 @@ async def intent_action(payload: IntentRequest, request: Request) -> dict:
                 session.add(message)
                 session.commit()
                 created = {"type": "message", "id": message.id}
+                # Always confirm honestly as "saved (preview)", never claiming SMS/WhatsApp sent
+                reply_text = get_confirm_message_saved_reply(lang_key, matched.name)
             else:
                 needs_clarification = True
+                if not reply_text.strip() or looks_like_confirmation(reply_text) or needs_language_fix(reply_text, lang_key):
+                    reply_text = get_clarify_reply(lang_key)
+
+        # Final truthfulness + language + non-empty + no-echo guards across ALL intents
+        if (
+            (needs_clarification or (created is None and result.intent in ("create_reminder", "send_message")))
+            and looks_like_confirmation(reply_text)
+        ):
+            reply_text = get_clarify_reply(lang_key)
 
         if not reply_text.strip() or reply_text.strip() == payload.text.strip():
-            reply_text = _reply_fallback(
-                payload.language, result.intent, needs_clarification
-            )
+            reply_text = _reply_fallback(lang_key, result.intent, needs_clarification)
+
+        if result.intent != "ask_last_called" and needs_language_fix(reply_text, lang_key):
+            reply_text = _reply_fallback(lang_key, result.intent, needs_clarification)
+
+        elapsed_ms = int((time.monotonic() - t_start) * 1000)
+        import logging
+        logging.getLogger(__name__).info(
+            "intent=%s lang=%s created=%s clarify=%s elapsed_ms=%s",
+            result.intent,
+            lang_key,
+            bool(created),
+            needs_clarification,
+            elapsed_ms,
+        )
 
         return {
             "intent": result.intent,

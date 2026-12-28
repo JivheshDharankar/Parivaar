@@ -239,7 +239,9 @@ def test_translate_existing_message_is_idempotent(monkeypatch, tmp_path):
             "direction": "in",
         },
     ).json()
-    assert msg["translated_text"] is None
+    # POST /api/messages now auto-translates via Mayura; /translate remains idempotent.
+    assert msg["translated_text"] == "Mom said there is a puja at home on Sunday, please come on time."
+    assert msg["translated_from"] == "hi-IN"
 
     r1 = client.post(f"/api/messages/{msg['id']}/translate")
     assert r1.status_code == 200
