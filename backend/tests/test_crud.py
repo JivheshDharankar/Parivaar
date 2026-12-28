@@ -43,7 +43,12 @@ def test_family_add_talked_delete(client):
     assert talked.json()["last_talked_at"] is not None
 
     deleted = client.delete(f"/api/family/{member['id']}")
-    assert deleted.json() == {"deleted": True, "id": member["id"]}
+    assert deleted.json() == {
+        "deleted": True,
+        "id": member["id"],
+        "deleted_reminders": 0,
+        "deleted_messages": 0,
+    }
     assert client.delete(f"/api/family/{member['id']}").status_code == 404
     assert client.patch("/api/family/9999/talked").json()["error"]["code"] == "person_not_found"
 
@@ -193,7 +198,6 @@ def test_message_validation_and_cascade_on_member_delete(client):
         json={"title": "दवाई", "person_id": mummy["id"], "due_at": due},
     )
     client.delete(f"/api/family/{mummy['id']}")
-    # Messages cascade-delete; reminder survives with person cleared
+    # Both messages and reminders for the deleted member cascade-delete (no Everyone orphans)
     assert client.get("/api/messages").json() == []
-    reminders = client.get("/api/reminders").json()
-    assert len(reminders) == 1 and reminders[0]["person_id"] is None
+    assert client.get("/api/reminders").json() == []

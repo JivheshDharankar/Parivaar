@@ -64,6 +64,12 @@ export async function transcribeAudio(blob: Blob): Promise<Transcript> {
   return parseOrThrow<Transcript>(resp);
 }
 
+const ttsCache = new Map<string, Speech>();
+
+export function clearTtsCache(): void {
+  ttsCache.clear();
+}
+
 export async function speakText(
   text: string,
   languageCode: string,
@@ -74,6 +80,26 @@ export async function speakText(
     body: JSON.stringify({ text, language_code: languageCode }),
   });
   return parseOrThrow<Speech>(resp);
+}
+
+export async function speakTextCached(
+  text: string,
+  languageCode: string,
+): Promise<{ speech: Speech; cached: boolean }> {
+  const key = `${languageCode}::${text.trim()}`;
+  const hit = ttsCache.get(key);
+  if (hit) {
+    return { speech: hit, cached: true };
+  }
+  const speech = await speakText(text, languageCode);
+  if (speech?.audio_base64) {
+    if (ttsCache.size >= 40) {
+      const oldest = ttsCache.keys().next().value;
+      if (oldest !== undefined) ttsCache.delete(oldest);
+    }
+    ttsCache.set(key, speech);
+  }
+  return { speech, cached: false };
 }
 
 export async function parseIntent(
@@ -88,9 +114,17 @@ export async function parseIntent(
   return parseOrThrow<IntentResponse>(resp);
 }
 
-export function playBase64Audio(base64: string, format = "wav"): void {
-  const audio = new Audio(`data:audio/${format};base64,${base64}`);
-  void audio.play();
+export async function playBase64Audio(base64: string, format = "wav"): Promise<boolean> {
+  try {
+    const audio = new Audio(`data:audio/${format};base64,${base64}`);
+    const p = audio.play();
+    if (p && typeof p.then === "function") {
+      await p;
+    }
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /* ------------------------- Family / reminders / messages ------------------------- */

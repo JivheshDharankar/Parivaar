@@ -129,19 +129,57 @@ def test_rename_member_old_name_clarifies_new_name_works(monkeypatch, tmp_path):
     assert detect_unknown_person("Tell Mummy I am coming", members) == "Mummy"
 
 
-def test_delete_member_with_items_preserves_reminders_safely(monkeypatch, tmp_path):
+def test_delete_member_cascades_reminders_and_messages_keeps_unassigned(monkeypatch, tmp_path):
     client, _, _ = make_client(monkeypatch, tmp_path, seed_demo=True)
-    mummy = next(m for m in client.get("/api/family").json() if m["name"] == "Mummy")
-    assert len([r for r in client.get("/api/reminders").json() if r["person_id"] == mummy["id"]]) >= 1
-    assert len([m for m in client.get("/api/messages").json() if m["person_id"] == mummy["id"]]) >= 1
+    # Create an intentionally unassigned reminder (Everyone) — MUST survive
+    unassigned = client.post(
+        "/api/reminders",
+        json={
+            "title": "General household bill",
+            "person_id": None,
+            "due_at": (datetime.now(timezone.utc) + timedelta(days=2)).isoformat(),
+        },
+    ).json()
+    assert unassigned["person_id"] is None
 
-    assert client.delete(f"/api/family/{mummy['id']}").status_code == 200
+    mummy = next(m for m in client.get("/api/family").json() if m["name"] == "Mummy")
+    mummy_rems = [r for r in client.get("/api/reminders").json() if r["person_id"] == mummy["id"]]
+    mummy_msgs = [m for m in client.get("/api/messages").json() if m["person_id"] == mummy["id"]]
+    assert len(mummy_rems) >= 1
+    assert len(mummy_msgs) >= 1
+
+    del_resp = client.delete(f"/api/family/{mummy['id']}")
+    assert del_resp.status_code == 200
+    body = del_resp.json()
+    assert body["deleted"] is True
+    assert body["deleted_reminders"] == len(mummy_rems)
+    assert body["deleted_messages"] == len(mummy_msgs)
+
     rems = client.get("/api/reminders").json()
-    # Reminder survives with person_id=None (shown as Everyone), no crash!
-    assert len(rems) == 3
-    assert any(r["person_id"] is None for r in rems)
+    # Mummy's reminders are cascade-deleted (no Everyone orphan!)
+    assert not any(r["person_id"] == mummy["id"] for r in rems)
+    assert [r["id"] for r in rems if r["person_id"] is None] == [unassigned["id"]]
     # Messages for deleted member cascade cleanly
     assert not any(m["person_id"] == mummy["id"] for m in client.get("/api/messages").json())
+
+
+def test_list_messages_filters_deleted_sender_orphans(monkeypatch, tmp_path):
+    import sqlite3
+
+    client, _, db_path = make_client(monkeypatch, tmp_path, seed_demo=True)
+    before_count = len(client.get("/api/messages").json())
+    conn = sqlite3.connect(db_path)
+    conn.execute("PRAGMA foreign_keys=OFF")
+    conn.execute(
+        "INSERT INTO messages (person_id, body, language, direction, created_at) "
+        "VALUES (9999, 'orphan msg', 'hi-IN', 'in', '2026-12-28T00:00:00+00:00')"
+    )
+    conn.commit()
+    conn.close()
+
+    msgs = client.get("/api/messages").json()
+    assert len(msgs) == before_count
+    assert not any(m["person_id"] == 9999 for m in msgs)
 
 
 def test_seed_does_not_resurrect_after_delete_and_restart(monkeypatch, tmp_path):

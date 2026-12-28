@@ -218,7 +218,7 @@ describe("Parivaar home screen", () => {
       mimeType = "audio/webm";
       ondataavailable: ((e: { data: Blob }) => void) | null = null;
       onstop: (() => void) | null = null;
-      start() {}
+      start() { }
       stop() {
         this.onstop?.();
       }
@@ -960,5 +960,122 @@ describe("Parivaar Day 4 — Clean demo seed & upcoming separation", () => {
     const composer = screen.getByLabelText(/बोलिए या लिखिए/);
     // Error banner must appear strictly BEFORE the composer in DOM order
     expect(alert.compareDocumentPosition(composer) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("warns on family delete, cascades local items, hides orphan messages, and never submits on select change", async () => {
+    const state = seedState();
+    state.reminders.push(
+      {
+        id: 701,
+        title: "मम्मी की दवाई",
+        person_id: 1,
+        due_at: new Date(Date.now() + 86_400_000).toISOString(),
+        done: false,
+        created_at: daysAgo(0),
+      },
+      {
+        id: 702,
+        title: "सभी का बिल",
+        person_id: null,
+        due_at: new Date(Date.now() + 86_400_000).toISOString(),
+        done: false,
+        created_at: daysAgo(0),
+      },
+    );
+    state.messages.push(
+      {
+        id: 801,
+        person_id: 1,
+        body: "मम्मी का संदेश",
+        language: "hi-IN",
+        direction: "in",
+        created_at: daysAgo(0),
+      },
+      {
+        id: 802,
+        person_id: 9999,
+        body: "हटाए गए सदस्य का संदेश",
+        language: "hi-IN",
+        direction: "in",
+        created_at: daysAgo(0),
+      },
+    );
+    const { fetchMock } = installApi(state);
+    render(<App />);
+
+    // Home Latest Messages must NEVER show blank-sender orphan (person_id 9999)
+    expect(await screen.findByText("मम्मी का संदेश")).toBeInTheDocument();
+    expect(screen.queryByText("हटाए गए सदस्य का संदेश")).not.toBeInTheDocument();
+
+    // Family view: changing language/relation never submits POST /api/family
+    fireEvent.click(screen.getAllByRole("button", { name: /परिवार/ })[0]);
+    const nameInput = await screen.findByLabelText(/नाम/);
+    const addForm = nameInput.closest("form")!;
+    fireEvent.change(nameInput, { target: { value: "Kaka" } });
+    fireEvent.change(within(addForm).getByLabelText(/रिश्ता/), { target: { value: "Uncle" } });
+    fireEvent.change(within(addForm).getByLabelText(/भाषा/), { target: { value: "mr-IN" } });
+    const postFamilyCalls = fetchMock.mock.calls.filter(
+      ([url, init]) => url === "/api/family" && (init as RequestInit | undefined)?.method === "POST",
+    );
+    expect(postFamilyCalls).toHaveLength(0);
+    expect((nameInput as HTMLInputElement).value).toBe("Kaka");
+
+    // Delete warning + local cascade removal (keeps unassigned Everyone reminder!)
+    fireEvent.click(screen.getByRole("button", { name: /हटाएँ: मम्मी/ }));
+    expect(await screen.findByText("इनके सभी रिमाइंडर और संदेश भी हट जाएँगे।")).toBeInTheDocument();
+    const confirmGroup = screen.getByRole("group", { name: /पक्का हटाएँ\?: मम्मी/ });
+    fireEvent.click(within(confirmGroup).getByRole("button", { name: /^हटाएँ$/ }));
+
+    fireEvent.click(screen.getAllByRole("button", { name: /घर/ })[0]);
+    await waitFor(() => {
+      expect(screen.queryByText("मम्मी की दवाई")).not.toBeInTheDocument();
+      expect(screen.queryByText("मम्मी का संदेश")).not.toBeInTheDocument();
+    });
+    expect(screen.getByText("सभी का बिल")).toBeInTheDocument();
+  });
+
+  it("caches repeated reply TTS calls so second replay makes no extra /api/speak request", async () => {
+    const { clearTtsCache } = await import("./lib/api");
+    clearTtsCache();
+    const { fetchMock } = installApi();
+    const original = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (url === "/api/intent") {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            intent: "ask_last_called",
+            person_name: "Dadi",
+            task: null,
+            remind_at_iso: null,
+            message_text: null,
+            reply_text: "आज Dadi को कॉल कीजिए, उनसे 7 दिन पहले बात हुई थी।",
+            needs_clarification: false,
+            created: null,
+            mock: true,
+          }),
+        };
+      }
+      return original(url, init);
+    });
+
+    render(<App />);
+    const input = await screen.findByLabelText(/बोलिए या लिखिए/);
+    fireEvent.change(input, { target: { value: "Aaj kise call karna hai?" } });
+    fireEvent.click(screen.getByRole("button", { name: /भेजें/ }));
+    expect(
+      await screen.findByText("आज Dadi को कॉल कीजिए, उनसे 7 दिन पहले बात हुई थी।"),
+    ).toBeInTheDocument();
+    await waitFor(() => {
+      expect(fetchMock.mock.calls.filter(([u]) => u === "/api/speak")).toHaveLength(1);
+    });
+
+    // Trigger replay for the exact same reply — must hit cache!
+    const replayBtn = await screen.findByRole("button", { name: /जवाब सुनें|आवाज़ चल रही है/ });
+    fireEvent.click(replayBtn);
+    await waitFor(() => {
+      expect(fetchMock.mock.calls.filter(([u]) => u === "/api/speak")).toHaveLength(1);
+    });
   });
 });

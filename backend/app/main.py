@@ -2,7 +2,7 @@ from datetime import datetime, timedelta, timezone
 import re
 import time
 
-from fastapi import FastAPI, File, Request, UploadFile
+from fastapi import BackgroundTasks, FastAPI, File, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
@@ -250,8 +250,36 @@ def _reply_fallback(language: str, intent: str, needs_clarification: bool) -> st
     return _echo_fallback(language)
 
 
+async def _translate_message_in_background(
+    database: Database,
+    sarvam_client,
+    message_id: int,
+    msg_body: str,
+    msg_lang: str,
+) -> None:
+    """Translate a saved message to English after /api/intent has already replied.
+
+    Keeps intent + confirmation TTS latency low; never loses a family message on outage.
+    """
+    try:
+        tr = await sarvam_client.translate(msg_body, msg_lang, "en-IN")
+        translated_text = tr["translated_text"]
+    except Exception:
+        return
+    with database.session() as session:
+        row = session.get(Message, message_id)
+        if row is not None and row.translated_text is None:
+            row.translated_text = translated_text
+            row.translated_from = msg_lang
+            session.commit()
+
+
 @app.post("/api/intent")
-async def intent_action(payload: IntentRequest, request: Request) -> dict:
+async def intent_action(
+    payload: IntentRequest,
+    request: Request,
+    background_tasks: BackgroundTasks,
+) -> dict:
     database: Database = request.app.state.database
     current_ist = now_ist()
     current_utc = current_ist.astimezone(timezone.utc)
@@ -487,28 +515,27 @@ async def intent_action(payload: IntentRequest, request: Request) -> dict:
             elif not needs_clarification and (result.message_text or "").strip():
                 msg_body = result.message_text.strip()
                 msg_lang = _normalize_lang(resolve_reply_lang(msg_body, lang_key))
-                translated_text: str | None = None
-                translated_from: str | None = None
-                if msg_lang in ("hi-IN", "mr-IN"):
-                    try:
-                        tr = await client.translate(msg_body, msg_lang, "en-IN")
-                        translated_text = tr["translated_text"]
-                        translated_from = msg_lang
-                    except SarvamError:
-                        # Never lose a family message if translation is unavailable.
-                        translated_text = None
-                        translated_from = None
                 message = Message(
                     person_id=matched.id,
                     body=msg_body,
                     language=msg_lang,
                     direction="out",
-                    translated_text=translated_text,
-                    translated_from=translated_from,
+                    translated_text=None,
+                    translated_from=None,
                 )
                 session.add(message)
                 session.commit()
                 created = {"type": "message", "id": message.id}
+                # Translate in background so Mayura never blocks returning reply_text or TTS.
+                if msg_lang in ("hi-IN", "mr-IN"):
+                    background_tasks.add_task(
+                        _translate_message_in_background,
+                        database,
+                        client,
+                        message.id,
+                        msg_body,
+                        msg_lang,
+                    )
                 # Always confirm honestly as "saved (preview)" with recipient + snippet
                 reply_text = get_confirm_message_saved_reply(lang_key, matched.name, msg_body)
             else:

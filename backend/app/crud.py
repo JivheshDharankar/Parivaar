@@ -218,9 +218,24 @@ def delete_family(member_id: int, session: Session = Depends(get_db)) -> dict:
             "You cannot remove yourself from the family list.",
             status=400,
         )
-    session.delete(member)  # messages cascade, reminders keep row with person NULL
+    deleted_messages = (
+        session.query(Message)
+        .filter(Message.person_id == member_id)
+        .delete(synchronize_session=False)
+    )
+    deleted_reminders = (
+        session.query(Reminder)
+        .filter(Reminder.person_id == member_id)
+        .delete(synchronize_session=False)
+    )
+    session.delete(member)
     session.commit()
-    return {"deleted": True, "id": member_id}
+    return {
+        "deleted": True,
+        "id": member_id,
+        "deleted_reminders": deleted_reminders,
+        "deleted_messages": deleted_messages,
+    }
 
 
 # ------------------------------ reminders ------------------------------
@@ -314,7 +329,8 @@ def delete_reminder(reminder_id: int, session: Session = Depends(get_db)) -> dic
 def list_messages(
     person_id: int | None = None, session: Session = Depends(get_db)
 ) -> list[dict]:
-    query = session.query(Message)
+    valid_ids = session.query(FamilyMember.id)
+    query = session.query(Message).filter(Message.person_id.in_(valid_ids))
     if person_id is not None:
         query = query.filter(Message.person_id == person_id)
     rows = query.order_by(Message.created_at, Message.id).all()

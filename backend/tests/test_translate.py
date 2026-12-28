@@ -287,3 +287,50 @@ def test_additive_migration_preserves_existing_sqlite_rows(monkeypatch, tmp_path
     assert msgs[0]["body"] == "नमस्ते बेटा"
     assert msgs[0]["translated_text"] is None
     assert msgs[0]["translated_from"] is None
+
+
+def test_intent_send_message_translates_in_background_without_blocking(monkeypatch, tmp_path):
+    client, _ = make_client(monkeypatch, tmp_path, mock=False, key="test-key")
+    order: list[str] = []
+
+    async def fake_post(self, url, **kwargs):
+        if url.endswith("/v2/chat/completions"):
+            order.append("intent")
+            return httpx.Response(
+                200,
+                json={
+                    "choices": [
+                        {
+                            "message": {
+                                "content": json.dumps(
+                                    {
+                                        "intent": "send_message",
+                                        "person_name": "Papa",
+                                        "task": None,
+                                        "remind_at_iso": None,
+                                        "message_text": "मैं कल आ रहा हूँ",
+                                        "reply_text": "ठीक है, संदेश जोड़ दिया है।",
+                                        "needs_clarification": False,
+                                    }
+                                )
+                            }
+                        }
+                    ]
+                },
+            )
+        order.append("translate")
+        return httpx.Response(200, json={"translated_text": "I am coming tomorrow."})
+
+    monkeypatch.setattr(httpx.AsyncClient, "post", fake_post)
+    resp = client.post(
+        "/api/intent",
+        json={"text": "Papa ko bolo main kal aa raha hoon", "language": "hi-IN"},
+    )
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["created"]["type"] == "message"
+    assert order == ["intent", "translate"]
+    msgs = client.get("/api/messages").json()
+    created = next(m for m in msgs if m["id"] == body["created"]["id"])
+    assert created["translated_text"] == "I am coming tomorrow."
+    assert created["translated_from"] == "hi-IN"

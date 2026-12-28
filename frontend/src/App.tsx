@@ -15,6 +15,7 @@ import {
   patchReminder,
   playBase64Audio,
   speakText,
+  speakTextCached,
   transcribeAudio,
   translateMessage,
   translateText,
@@ -120,6 +121,8 @@ const STRINGS = {
     replyLabel: "परिवार",
     replyText: "ठीक है, मैंने सुन लिया।",
     listenReply: "जवाब सुनें",
+    audioPreparing: "आवाज़ तैयार हो रही है…",
+    audioPlaying: "आवाज़ चल रही है…",
     reminderSavedBadge: "रिमाइंडर जुड़ गया",
     messageSavedBadge: "संदेश जुड़ गया",
     clarifyBadge: "थोड़ी और जानकारी चाहिए",
@@ -206,6 +209,7 @@ const STRINGS = {
     language: "भाषा",
     remove: "हटाएँ",
     confirmRemove: "पक्का हटाएँ?",
+    confirmRemoveWarn: "इनके सभी रिमाइंडर और संदेश भी हट जाएँगे।",
     cancel: "रहने दें",
     spokeToday: "आज बात हुई",
     messagePh: "संदेश लिखिए…",
@@ -237,6 +241,8 @@ const STRINGS = {
     replyLabel: "परिवार",
     replyText: "ठीक आहे, मी ऐकलं.",
     listenReply: "उत्तर ऐका",
+    audioPreparing: "आवाज तयार होत आहे…",
+    audioPlaying: "आवाज सुरू आहे…",
     reminderSavedBadge: "रिमाइंडर जोडलं",
     messageSavedBadge: "संदेश जोडला",
     clarifyBadge: "थोडी अधिक माहिती हवी आहे",
@@ -323,6 +329,7 @@ const STRINGS = {
     language: "भाषा",
     remove: "काढा",
     confirmRemove: "नक्की काढायचं?",
+    confirmRemoveWarn: "त्यांचे सर्व रिमाइंडर आणि संदेशही काढले जातील.",
     cancel: "राहू द्या",
     spokeToday: "आज बोलणं झालं",
     messagePh: "संदेश लिहा…",
@@ -354,6 +361,8 @@ const STRINGS = {
     replyLabel: "Parivaar",
     replyText: "Okay, I heard you.",
     listenReply: "Listen to reply",
+    audioPreparing: "Preparing voice…",
+    audioPlaying: "Playing reply…",
     reminderSavedBadge: "Reminder added",
     messageSavedBadge: "Message saved",
     clarifyBadge: "Need a bit more info",
@@ -440,6 +449,7 @@ const STRINGS = {
     language: "Language",
     remove: "Remove",
     confirmRemove: "Remove for sure?",
+    confirmRemoveWarn: "Their reminders and messages will also be removed.",
     cancel: "Keep",
     spokeToday: "Spoke today",
     messagePh: "Write a message…",
@@ -757,6 +767,7 @@ export default function App() {
     id: number;
   } | null>(null);
   const [intentClarify, setIntentClarify] = useState(false);
+  const [audioState, setAudioState] = useState<"idle" | "preparing" | "playing" | "ready" | "error">("idle");
   const [language, setLanguage] = useState("hi-IN");
   const [error, setError] = useState<AppError | null>(null);
   const [mock, setMock] = useState(false);
@@ -839,14 +850,22 @@ export default function App() {
       .filter((r) => !r.done && +new Date(r.due_at) >= nowMs)
       .sort((a, b) => +new Date(a.due_at) - +new Date(b.due_at));
   }, [reminders]);
+  const familyIds = useMemo(() => new Set(family.map((m) => m.id)), [family]);
   const latestMessages = useMemo(
-    () => [...messages].sort((a, b) => b.id - a.id).slice(0, 3),
-    [messages],
+    () =>
+      messages
+        .filter((m) => familyIds.has(m.person_id))
+        .sort((a, b) => b.id - a.id)
+        .slice(0, 3),
+    [messages, familyIds],
   );
   const selectedPerson = memberById(selectedPersonId);
   const thread = useMemo(
-    () => messages.filter((m) => m.person_id === selectedPersonId),
-    [messages, selectedPersonId],
+    () =>
+      selectedPersonId !== null && familyIds.has(selectedPersonId)
+        ? messages.filter((m) => m.person_id === selectedPersonId)
+        : [],
+    [messages, selectedPersonId, familyIds],
   );
 
   function toAppError(err: unknown): AppError {
@@ -908,39 +927,57 @@ export default function App() {
     langCode: string,
     sttMock: boolean,
   ) {
+    const t0 = typeof performance !== "undefined" ? performance.now() : Date.now();
     setTranscript(text);
     setLanguage(langCode);
     setReplyText("");
     setIntentCreated(null);
     setIntentClarify(false);
+    setAudioState("idle");
     setPhase("thinking");
 
     const intentRes = await parseIntent(text, langCode);
+    const textArrivedAt = typeof performance !== "undefined" ? performance.now() : Date.now();
+    const sendToTextMs = Math.round(textArrivedAt - t0);
+
     setReplyText(intentRes.reply_text);
     setIntentCreated(intentRes.created);
     setIntentClarify(intentRes.needs_clarification);
     setMock(sttMock || intentRes.mock);
+    setPhase("done");
+    setAudioState("preparing");
+
+    // Start TTS immediately in parallel — never block voice playback on list refreshes.
+    const ttsPromise = speakTextCached(intentRes.reply_text, langCode)
+      .then(async ({ speech, cached }) => {
+        setMock(sttMock || intentRes.mock || speech.mock);
+        const started = await playBase64Audio(speech.audio_base64, speech.audio_format);
+        const audioStartAt = typeof performance !== "undefined" ? performance.now() : Date.now();
+        const textToAudioMs = Math.round(audioStartAt - textArrivedAt);
+        console.debug("[Parivaar voice]", { sendToTextMs, textToAudioMs, cached, autoplay: started });
+        setAudioState(started ? "playing" : "ready");
+      })
+      .catch(() => {
+        setAudioState("error");
+      });
 
     if (intentRes.created?.type === "reminder") {
-      try {
-        const latest = await fetchReminders();
-        setReminders(latest);
-      } catch {
-        // Keep existing list if background refresh fails
-      }
+      void fetchReminders()
+        .then((latest) => setReminders(latest))
+        .catch(() => {});
     } else if (intentRes.created?.type === "message") {
-      try {
-        const latest = await fetchMessages();
-        setMessages(latest);
-      } catch {
-        // Keep existing list if background refresh fails
-      }
+      void fetchMessages()
+        .then((latest) => setMessages(latest))
+        .catch(() => {});
+      // Refresh once more shortly after so background Mayura English translation appears.
+      window.setTimeout(() => {
+        void fetchMessages()
+          .then((latest) => setMessages(latest))
+          .catch(() => {});
+      }, 1500);
     }
 
-    setPhase("done");
-    const speech = await speakText(intentRes.reply_text, langCode);
-    setMock(sttMock || intentRes.mock || speech.mock);
-    playBase64Audio(speech.audio_base64, speech.audio_format);
+    await ttsPromise;
   }
 
   async function handleRecording(blob: Blob) {
@@ -1006,10 +1043,13 @@ export default function App() {
   async function replay() {
     const spoken = replyText || transcript;
     if (!spoken) return;
+    setAudioState("preparing");
     try {
-      const speech = await speakText(spoken, language);
-      playBase64Audio(speech.audio_base64, speech.audio_format);
+      const { speech } = await speakTextCached(spoken, language);
+      const started = await playBase64Audio(speech.audio_base64, speech.audio_format);
+      setAudioState(started ? "playing" : "ready");
     } catch (err) {
+      setAudioState("error");
       setError(toAppError(err));
       setPhase("error");
     }
@@ -1254,6 +1294,7 @@ export default function App() {
                 intentCreated={intentCreated}
                 intentClarify={intentClarify}
                 mock={mock}
+                audioState={audioState}
                 replay={replay}
                 error={error}
                 errorTitle={errorTitle}
@@ -1321,6 +1362,11 @@ export default function App() {
                 loading={loading}
                 avatar={avatar}
                 onMarkTalked={handleMarkTalked}
+                onMemberDeleted={(deletedId) => {
+                  setReminders((prev) => prev.filter((r) => r.person_id !== deletedId));
+                  setMessages((prev) => prev.filter((m) => m.person_id !== deletedId));
+                  setSelectedPersonId((prev) => (prev === deletedId ? null : prev));
+                }}
                 openThread={openThread}
                 onError={(err) => {
                   setError(toAppError(err));
@@ -1587,6 +1633,7 @@ interface HomeProps {
   intentCreated: { type: "reminder" | "message"; id: number } | null;
   intentClarify: boolean;
   mock: boolean;
+  audioState: "idle" | "preparing" | "playing" | "ready" | "error";
   replay: () => Promise<void>;
   error: AppError | null;
   errorTitle: string;
@@ -1811,8 +1858,22 @@ function HomeView(p: HomeProps) {
                     onClick={() => void p.replay()}
                     className="mt-3 inline-flex min-h-12 items-center gap-2 rounded-full bg-white px-5 text-lg font-bold text-night transition hover:bg-amber-glow active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-glow"
                   >
-                    <PlayIcon />
-                    {t.listenReply}
+                    {p.audioState === "preparing" ? (
+                      <>
+                        <SpinnerIcon className="h-5 w-5" />
+                        {t.audioPreparing}
+                      </>
+                    ) : p.audioState === "playing" ? (
+                      <>
+                        <PlayIcon />
+                        {t.audioPlaying}
+                      </>
+                    ) : (
+                      <>
+                        <PlayIcon />
+                        {t.listenReply}
+                      </>
+                    )}
                   </button>
                 </>
               )}
@@ -3011,6 +3072,7 @@ function FamilyView({
   loading,
   avatar,
   onMarkTalked,
+  onMemberDeleted,
   openThread,
   onError,
 }: {
@@ -3021,6 +3083,7 @@ function FamilyView({
   loading: boolean;
   avatar: (m: FamilyMember, size?: string) => React.ReactNode;
   onMarkTalked: (m: FamilyMember) => Promise<void>;
+  onMemberDeleted: (memberId: number) => void;
   openThread: (personId: number) => void;
   onError: (err: unknown) => void;
 }) {
@@ -3102,6 +3165,7 @@ function FamilyView({
     try {
       await deleteFamilyMember(member.id);
       setFamily((prev) => prev.filter((m) => m.id !== member.id));
+      onMemberDeleted(member.id);
       setConfirmingId(null);
     } catch (err) {
       onError(err);
@@ -3250,6 +3314,7 @@ function FamilyView({
                         className="mt-5 flex flex-wrap items-center gap-2.5"
                       >
                         <p className="w-full text-lg font-bold text-rose-300">{t.confirmRemove}</p>
+                        <p className="w-full text-sm text-ink-soft">{t.confirmRemoveWarn}</p>
                         <button
                           type="button"
                           onClick={() => void remove(member)}
