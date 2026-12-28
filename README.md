@@ -2,7 +2,9 @@
 
 **Sarvam Year-End Hackathon · Track: Resolution — Call Family More**
 
-> **Live demo:** _TBD — link will be added once Netlify + Render deployment is live._
+> **Live demo:** https://parivaar-app.netlify.app  
+> **Backend API:** https://parivaar-api-3e4o.onrender.com (`/health`)  
+> _Note: Render free tier may take ~30–60s to wake on the first request after idle._
 
 Parents and grandparents speak Hindi, Marathi, or Hinglish. Parivaar listens,
 sets medicine / walk / bill reminders, takes voice messages for family with
@@ -111,10 +113,10 @@ cd backend && .venv/bin/python -m app.seed --confirm-reset-demo
 ## Deploy (Netlify + Render + Neon)
 
 1. **Neon (PostgreSQL)** — create a database and copy its connection string (with `?sslmode=require`).
-2. **Render (Backend Web Service)** — Root Directory: `backend`, Runtime: Python (`backend/runtime.txt` pins `3.13.0`).
+2. **Render (Backend Web Service)** — Root Directory: `backend`, Runtime: Python (`PYTHON_VERSION=3.12.7` set on Render; `backend/runtime.txt` pins `3.13.0` for local reference).
    - Build command: `pip install -r requirements.txt`
    - Start command: `uvicorn app.main:app --host 0.0.0.0 --port $PORT`
-   - Env vars (names only): `DATABASE_URL`, `SARVAM_API_KEY`, `SARVAM_MOCK` (`0` for real API, `1` for demo mock), `CORS_ORIGINS` (your Netlify URL), `PARIVAAR_SEED_DEMO` (`1`)
+   - Env vars (names only): `PYTHON_VERSION` (`3.12.7`), `DATABASE_URL`, `SARVAM_API_KEY`, `SARVAM_MOCK` (`0` for real API, `1` for demo mock), `CORS_ORIGINS` (your Netlify URL), `PARIVAAR_SEED_DEMO` (`1`)
    - _Cold-start note:_ On Render's free tier, the first load after idle may take **~30–60 seconds** while the backend wakes up.
 3. **Netlify (Frontend Site)** — Base directory: `frontend`.
    - Build command: `npm run build`
@@ -161,7 +163,7 @@ cd frontend && npm test && npm run build
 - **25 Dec (Day 1)** — Core voice loop (Saaras v4 → Bulbul v4 Flash), Family/Reminders/Messages CRUD, polished trilingual responsive UI ✅
 - **26 Dec (Day 2)** — Sarvam 105B intent parsing with Structured Outputs → real reminders/messages/last-called answers + spoken confirmation ✅
 - **27 Dec (Day 3)** — Mayura `modern-colloquial` two-way translation on messages + English → Hindi/Marathi Reply Bridge spoken via Bulbul ✅
-- **28 Dec (Day 4)** — Clean relative-time IST demo seed, past/upcoming separation, Netlify/Render/Neon deploy config, stranger-eye checkup
+- **28 Dec (Day 4)** — Clean relative-time IST demo seed, past/upcoming separation, deployed live to Netlify + Render + Neon, stranger-eye checkup ✅
 - **29 Dec (Day 5)** — Demo video, final verification, submit
 
 ## Scope guardrails
