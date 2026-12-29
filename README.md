@@ -2,8 +2,10 @@
 
 **Sarvam Year-End Hackathon · Track: Resolution — Call Family More**
 
-> **Live demo:** https://parivaar-app.netlify.app  
+> **Demo video:** https://youtu.be/K8uYX0dJcoo  
+> **Live app:** https://parivaar-app.netlify.app  
 > **Backend API:** https://parivaar-api-3e4o.onrender.com (`/health`)  
+> **Status:** Shipped — Day 5 (29 Dec 2026)  
 > _Note: Render free tier may take ~30–60s to wake on the first request after idle._
 
 Parents and grandparents speak Hindi, Marathi, or Hinglish. Parivaar listens,
@@ -13,12 +15,11 @@ by voice, in their language. Built elder-first: one large iridescent voice orb,
 high-contrast trilingual labels (Hindi / Marathi / English), large touch
 targets (≥44px), no login, and no typing required.
 
-> **Day 1 Complete (25 Dec 2026):** Live end-to-end voice loop with **Sarvam
-> Saaras v4** (STT) + **Bulbul v4 Flash** (TTS), full **Family / Reminders /
-> Messages** CRUD backed by SQLAlchemy (SQLite locally, Neon PostgreSQL in
-> production), polished desktop & mobile UI (`Inter` + `Noto Sans Devanagari`,
-> WCAG AA contrast, loading skeletons, friendly error states), and 28/28
-> passing automated tests.
+> **Day 5 Shipped (29 Dec 2026):** Full live family voice assistant powered by
+> **Sarvam Saaras** (`saaras:v4`), **Sarvam 105B** (`sarvam-105b`), **Mayura**
+> (`mayura:v1`), and **Bulbul** (`bulbul:v4-flash`) — deployed live at
+> https://parivaar-app.netlify.app with recorded demo at
+> https://youtu.be/K8uYX0dJcoo.
 
 ## Architecture
 
@@ -127,10 +128,10 @@ cd backend && .venv/bin/python -m app.seed --confirm-reset-demo
 ## Tests & build
 
 ```bash
-# Backend (50 tests — hermetic via PARIVAAR_DISABLE_DOTENV=1 and PARIVAAR_SEED_DEMO=0 in conftest.py)
+# Backend (79 tests — hermetic via PARIVAAR_DISABLE_DOTENV=1 and PARIVAAR_SEED_DEMO=0 in conftest.py)
 cd backend && .venv/bin/pip install -r requirements-dev.txt && .venv/bin/python -m pytest -q
 
-# Frontend (23 tests + production build)
+# Frontend (33 tests + production build)
 cd frontend && npm test && npm run build
 ```
 
@@ -164,7 +165,7 @@ cd frontend && npm test && npm run build
 - **26 Dec (Day 2)** — Sarvam 105B intent parsing with Structured Outputs → real reminders/messages/last-called answers + spoken confirmation ✅
 - **27 Dec (Day 3)** — Mayura `modern-colloquial` two-way translation on messages + English → Hindi/Marathi Reply Bridge spoken via Bulbul ✅
 - **28 Dec (Day 4)** — Clean relative-time IST demo seed, past/upcoming separation, deployed live to Netlify + Render + Neon, stranger-eye checkup ✅
-- **29 Dec (Day 5)** — Demo video, final verification, submit
+- **29 Dec (Day 5)** — Shipped with demo video (https://youtu.be/K8uYX0dJcoo), live app (https://parivaar-app.netlify.app), final verification, and submission ✅
 
 ## Scope guardrails
 
